@@ -33,9 +33,13 @@ android.allow_backup = True
 # Short vibrations for slides and wins (a normal permission: no prompt).
 android.permissions = VIBRATE
 
-# Pin python-for-android to a release tag so builds are reproducible (the default is the moving master branch).
-# This also fixes the Kivy and Python versions, which come from that release's recipes.
-p4a.branch = v2026.05.09
+# python-for-android is pinned to one develop commit so builds are reproducible (this also fixes the
+# Kivy and Python versions, which come from its recipes). The latest release, v2026.05.09, can't build
+# this app: it fails installing Kivy's pure-Python dependencies (charset-normalizer Android wheels, pip
+# 26.3), see https://github.com/kivy/python-for-android/issues/3411. The fix (PR #3366) is only on
+# develop. Move back to a release tag once one newer than 2026-08-24 is published.
+p4a.branch = develop
+p4a.commit = 9562d1b4f306d0af1e76991c711114010dea4152
 
 [buildozer]
 log_level = 2

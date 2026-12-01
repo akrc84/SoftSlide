@@ -13,6 +13,12 @@ unzip -q "$pkg" -d "$dir"
 checked=0
 bad=0
 while IFS= read -r so; do
+  # Not every *.so is a native library: python-for-android ships the app's Python code as an archive
+  # named libpybundle.so. Only ELF files (magic bytes 7f 45 4c 46) are checked.
+  if [ "$(head -c 4 "$so" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+    echo "Skipping (not a native library): ${so#"$dir"/}"
+    continue
+  fi
   checked=$((checked + 1))
   aligns="$(readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }')"
   if [ -z "$aligns" ]; then

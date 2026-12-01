@@ -18,3 +18,6 @@ __pycache__/
 # Signing keys (back these up elsewhere; never commit)
 *.keystore
 *.jks
+
+# Logs (e.g. CI logs saved locally)
+*.log

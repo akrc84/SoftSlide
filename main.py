@@ -237,8 +237,9 @@ ACHIEVEMENTS = [
          test=lambda g: g.level >= 10),
     dict(id="wins50", name="Obsessed", desc="Solve 50 puzzles", reward=200,
          test=lambda g: g.wins >= 50),
-    dict(id="collector", name="Collector", desc="Own every cosmetic", reward=300,
-         test=lambda g: all(i in g.owned for i, item in ITEMS.items() if not item.get("plus"))),
+    dict(id="collector", name="Collector", desc="Own every cosmetic", reward=0, unlocks="Crown Jewels set",
+         test=lambda g: all(i in g.owned for i, item in ITEMS.items() if not (item.get("plus") or item.get("award")))
+         and all(p in g.owned_pictures for p, info in GALLERY.items() if not info.get("plus"))),
 ]
 
 
@@ -287,6 +288,8 @@ SHOP = {
              text="dark", style="metal"),
         dict(id="cloud", name="Cloud Nine", tag="Soft as a nap in the sky", price=0, plus=True,
              hue=(0.55, 0.68), grad=[(0, .04, 1.0), (1, .2, .97)], radius=0.32, text="dark", style="bubble"),
+        dict(id="crown_jewel", name="Crown Jewel", tag="Gem tones for true collectors", price=0, award="collector",
+             hue=(0.98, 1.72), grad=[(0, .5, 1.0), (.45, .85, .78), (.55, .92, .64), (1, .62, .96)], style="metal"),
     ],
     "bg": [
         dict(id="dusk", name="Rosy Dusk", tag="Soft sparkles, sunset feels", price=0,
@@ -322,6 +325,9 @@ SHOP = {
         dict(id="cafe", name="Starlit Café", tag="Cocoa skies and fairy lights", price=0, plus=True,
              stops=["#1a1020", "#3d2433", "#6b4034"], star="#ffd59e", star_alpha=0.95, star_scale=1.5,
              panel="#24151f", border="#e6b07e", slot="#180d15"),
+        dict(id="royal_night", name="Royal Night", tag="Velvet dusk with a golden glow", price=0, award="collector",
+             stops=["#1a0b2e", "#43205f", "#14081f"], star="#ffd166", star_alpha=1.0, star_scale=1.4,
+             panel="#1f0f33", border="#ffd166", slot="#150a24"),
     ],
     "fx": [
         dict(id="confetti", name="Pastel Confetti", tag="A soft little party", price=0,
@@ -340,12 +346,16 @@ SHOP = {
              swatch=["#ffb7d5", "#ffd1e3", "#ff9ec4", "#fff0f6"], pattern="scatter"),
         dict(id="starlight", name="Starlight", tag="A twinkly burst of tiny stars", price=0, plus=True,
              swatch=["#fff6c9", "#ffd166", "#ffffff", "#cdb4db"], pattern="ring"),
+        dict(id="jewel_rain", name="Jewel Rain", tag="Gems and gold, all for you", price=0, award="collector",
+             swatch=["#e0115f", "#2a6fdb", "#12a454", "#9b5de5", "#ffd166"], pattern="coins"),
     ],
 }
 for _cat, _items in SHOP.items():
     for _item in _items:
         _item["cat"] = _cat
 ITEMS = {item["id"]: item for items in SHOP.values() for item in items}
+# Sets earned with an achievement: achievement id -> (name, tile, background, win effect ids)
+AWARD_SETS = {"collector": ("Crown Jewels", "crown_jewel", "royal_night", "jewel_rain")}
 DEFAULTS = {cat: items[0]["id"] for cat, items in SHOP.items()}
 assert not set(ITEMS) & set(PICTURES), "shop item and picture ids must differ (previews look them up by id)"
 TABS = [("tiles", "Tiles"), ("bg", "Backgrounds"), ("fx", "Effects")]
@@ -511,6 +521,7 @@ class PuzzleGame(Widget):
         self.fx_event = None
         self.xp_fill = None
         self.modal, self.store_tab, self.store_page, self.store_msg = None, "tiles", 0, ""
+        self.award_view = "collector"  # which achievement set the "award_set" view shows
         self.menu_n = self.n
         self.popup_visible, self.daily_day, self.popup_kind = False, 1, "daily"
         self.toasts, self.toast_text = [], ""
@@ -698,9 +709,9 @@ class PuzzleGame(Widget):
                 Color(*hx(col))
                 Ellipse(pos=(sx - r * k * self.u, sy - r * k * self.u), size=(2 * r * k * self.u,) * 2)
 
-    def coin_amount(self, layer, text, cx, cy, size):
-        """Coin icon followed by gold text, centered on (cx, cy)."""
-        lbl = Label(text=str(text), font_size=size * self.u, bold=True, color=hx("#ffd166"), size_hint=(None, None))
+    def coin_amount(self, layer, text, cx, cy, size, color="#ffd166"):
+        """Coin icon followed by text (gold by default), centered on (cx, cy)."""
+        lbl = Label(text=str(text), font_size=size * self.u, bold=True, color=hx(color), size_hint=(None, None))
         lbl.texture_update()
         lbl.size = lbl.texture_size
         r = size * 0.42
@@ -754,6 +765,11 @@ class PuzzleGame(Widget):
                  ("Awards", lambda: self.open_modal("awards"), "gold")]
         for i, (text, action, color) in enumerate(specs):
             x1 = BOARD_X + i * (bw + 12)
+            if text == "Hint":  # show what a hint costs, like a price tag
+                self.make_button(self.bg, x1, 616, x1 + bw, 668, "", action, hx(UI[color]), hx(UI[color + "_hi"]))
+                self.label(self.bg, "Hint", x1 + bw / 2, 633, 16, (1, 1, 1, 1), bold=True)
+                self.coin_amount(self.bg, HINT_COST, x1 + bw / 2, 654, 12, color="#ffffff")
+                continue
             self.make_button(self.bg, x1, 616, x1 + bw, 668, text, action, hx(UI[color]), hx(UI[color + "_hi"]),
                              size=16)
         self.draw_slots()
@@ -984,7 +1000,12 @@ class PuzzleGame(Widget):
 
     # ---------- Softslide Plus ----------
     def owns(self, item_id):
-        return bool(self.plus) if ITEMS[item_id].get("plus") else item_id in self.owned
+        item = ITEMS[item_id]
+        if item.get("plus"):
+            return bool(self.plus)
+        if item.get("award"):  # earned with an achievement, never bought
+            return item["award"] in self.unlocked
+        return item_id in self.owned
 
     @property
     def available_pictures(self):
@@ -1111,6 +1132,8 @@ class PuzzleGame(Widget):
         self.modal = None
         self.save()
         self.new_game()
+        if mode == "picture" and not self.show_numbers:
+            self.peek_tip()
 
     def guide_next(self):
         """Make the best next tile glow, like a hint but free (first-time players only)."""
@@ -1129,6 +1152,7 @@ class PuzzleGame(Widget):
     # ---------- first-time "how to play" ----------
     def show_howto(self):
         self.popup_kind, self.popup_visible = "howto", True
+        self.redraw_popup()
         fade_in(self.popup, 0.3)
 
     def close_howto(self):
@@ -1179,7 +1203,7 @@ class PuzzleGame(Widget):
             self.numbers_seen = True  # turned on mid-game: no bonus this board
         elif not self.show_numbers:
             self.numbers_seen = self.started  # bonus only when off from the first move
-            self.toast("Hold the board to peek at the numbers")
+            self.peek_tip()
         self.save()
         self.rebuild()
 
@@ -1211,6 +1235,13 @@ class PuzzleGame(Widget):
         left = datetime.datetime.combine(now.date() + datetime.timedelta(days=1), datetime.time()) - now
         minutes = max(1, int(left.total_seconds() // 60))
         return f"{minutes // 60}h {minutes % 60}m" if minutes >= 60 else f"{minutes}m"
+
+    def peek_tip(self):
+        """Tell the player once how to see the numbers when they're hidden."""
+        if not self.peek_tip_shown:
+            self.peek_tip_shown = True
+            self.toast("Hold the board to peek at the numbers")
+            self.save()
 
     def play_picture(self, choice):
         self.picture_choice = choice
@@ -1342,7 +1373,11 @@ class PuzzleGame(Widget):
             if a["id"] not in self.unlocked and a["test"](self):
                 self.unlocked.add(a["id"])
                 self.coins += a["reward"]
-                self.toast(f"Achievement: {a['name']}  +{a['reward']} coins")
+                if a.get("unlocks"):
+                    self.toast(f"Achievement: {a['name']}  ·  {a['unlocks']} unlocked!")
+                    self.feedback("coin")
+                else:
+                    self.toast(f"Achievement: {a['name']}  +{a['reward']} coins")
 
     # ---------- hints ----------
     def hint(self):
@@ -1477,7 +1512,7 @@ class PuzzleGame(Widget):
         effects = {"confetti": self.effect_confetti, "gold_rush": self.effect_gold_rush,
                    "fireworks": self.effect_fireworks, "love": self.effect_love, "snow": self.effect_snow,
                    "butterflies": self.effect_butterflies, "petals": self.effect_petals,
-                   "starlight": self.effect_starlight}
+                   "starlight": self.effect_starlight, "jewel_rain": self.effect_jewel_rain}
         effects[self.equipped["fx"]]()
         self.feedback("win")
         self.events.append(Clock.schedule_once(self.show_overlay, 0.9))
@@ -1653,6 +1688,22 @@ class PuzzleGame(Widget):
                        -random.uniform(1.2, 2.6) * u, random.uniform(4, 7) * u,
                        gravity=0.04, drag=0.995, va=random.uniform(0.05, 0.14))
 
+    def effect_jewel_rain(self):
+        """Tumbling gems and gold coins, then a golden sparkle burst over the board."""
+        u = self.u
+        colors = ITEMS["jewel_rain"]["swatch"]
+        for _ in range(120):
+            self.spawn("coin", hx(random.choice(colors)), random.uniform(self.x, self.right),
+                       self.top + random.uniform(10, 520) * u, random.uniform(-0.9, 0.9) * u,
+                       -random.uniform(2, 4.5) * u, random.uniform(5, 9) * u,
+                       gravity=0.1, va=random.uniform(0.08, 0.22))
+        x, y = self.pt(DW / 2, BOARD_Y + BOARD_SIZE / 2)
+        for _ in range(70):
+            ang, sp = random.uniform(0, 2 * math.pi), random.uniform(2, 7) * u
+            self.spawn("dot", hx(random.choice(("#ffd166", "#fff3c4", "#ffffff"))), x, y, math.cos(ang) * sp,
+                       math.sin(ang) * sp, random.uniform(1.5, 3.5) * u, gravity=0.03, drag=0.95,
+                       life=random.uniform(0.8, 1.5))
+
     def effect_starlight(self):
         for i in range(3):
             self.events.append(Clock.schedule_once(lambda dt: self.starlight_burst(), i * 0.28))
@@ -1765,10 +1816,12 @@ class PuzzleGame(Widget):
         self.rrect(cv, 20, 26, 460, 684, 26, hx(UI["shadow"]))
         self.bordered(cv, 20, 20, 460, 678, 26, hx(UI["panel"]), hx(UI["accent"]))
         title = {"store": "STORE", "modes": "GAME MODE", "awards": "ACHIEVEMENTS", "gallery": "GALLERY",
-                 "plus": "SOFTSLIDE PLUS", "photo": "YOUR PHOTO"}[self.modal]
+                 "plus": "SOFTSLIDE PLUS", "photo": "YOUR PHOTO",
+                 "award_set": AWARD_SETS.get(getattr(self, "award_view", None), ("SET",))[0].upper()}[self.modal]
         self.label(layer, title, DW / 2, 56, 30, (1, 1, 1, 1), bold=True, title=True)
         {"store": self.draw_store, "modes": self.draw_modes, "awards": self.draw_awards,
-         "gallery": self.draw_gallery, "plus": self.draw_plus, "photo": self.draw_photo}[self.modal]()
+         "gallery": self.draw_gallery, "plus": self.draw_plus, "photo": self.draw_photo,
+         "award_set": self.draw_award_set}[self.modal]()
         self.make_button(layer, 170, 630, 310, 664, "Close", self.close_modal, hx(UI["lilac"]), hx(UI["lilac_hi"]),
                          size=16, into=self.modal_buttons)
 
@@ -1792,6 +1845,9 @@ class PuzzleGame(Widget):
         if item.get("plus"):
             self.open_plus()
             return
+        if item.get("award"):
+            self.award_msg(item)
+            return
         if self.level < item.get("level", 0) or item["id"] in self.owned:
             return
         if self.coins < item["price"]:
@@ -1811,6 +1867,11 @@ class PuzzleGame(Widget):
         self.store_msg = f"{item['name']} equipped"
         self.save()
         self.rebuild()
+
+    def award_msg(self, item):
+        name = next(a["name"] for a in ACHIEVEMENTS if a["id"] == item["award"])
+        self.store_msg = f"Earn the {name} achievement to unlock {item['name']}"
+        self.redraw_modal()
 
     def locked_msg(self, item):
         self.store_msg = f"Reach level {item['level']} to unlock {item['name']}"
@@ -2086,6 +2147,7 @@ class PuzzleGame(Widget):
             self.coins -= price
             self.owned_pictures.add(key)
             self.feedback("coin")
+            self.check_achievements()  # the last missing picture can complete Collector
             self.store_msg = f"{GALLERY[key]['name']} added. Tap it to play!"
             self.save()
             self.update_hud()
@@ -2103,13 +2165,90 @@ class PuzzleGame(Widget):
         for i, a in enumerate(ACHIEVEMENTS):
             x1, y1 = 40 + (i % 2) * (cw + 10), 116 + (i // 2) * 60
             got = a["id"] in self.unlocked
-            self.bordered(cv, x1, y1, x1 + cw, y1 + 52, 12, hx(UI["card_won"] if got else UI["panel"]),
-                          hx("#ffd166" if got else UI["card_border"]), 1.5 if got else 1)
+            fill = hx(UI["card_won"] if got else UI["panel"])
+            border = 1.5 if got else 1
+            self.rrect(cv, x1 - border, y1 - border, x1 + cw + border, y1 + 52 + border, 12 + border,
+                       hx("#ffd166" if got else UI["card_border"]))
+            tint = self.rrect(cv, x1, y1, x1 + cw, y1 + 52, 12, fill)
+            if a["id"] in AWARD_SETS:  # the whole card opens the set it unlocks
+                self.modal_buttons.append({"box": (x1, y1, x1 + cw, y1 + 52), "tint": tint, "label": None,
+                                           "action": lambda k=a["id"]: self.show_award_set(k),
+                                           "color": fill, "hover": hx(UI["tab_hi"])})
             self.star(cv, x1 + 20, y1 + 26, 12, hx("#ffd166" if got else UI["star_off"]))
             self.label(layer, a["name"], x1 + 38, y1 + 17, 13, (1, 1, 1, 1) if got else hx(UI["locked_text"]),
                        bold=True, left=True)
             self.label(layer, a["desc"], x1 + 38, y1 + 36, 11, hx(UI["text_soft"]), left=True)
-            self.label(layer, f"+{a['reward']}", x1 + cw - 22, y1 + 17, 11, hx("#ffd166"), bold=True)
+            if a["id"] in AWARD_SETS:
+                btn = self.make_button(layer, x1 + cw - 62, y1 + 7, x1 + cw - 8, y1 + 27, "See set",
+                                       lambda k=a["id"]: self.show_award_set(k), hx(UI["gold"]), hx(UI["gold_hi"]),
+                                       size=11, into=self.modal_buttons)
+                self.modal_buttons.remove(btn)
+                self.modal_buttons.insert(0, btn)  # checked before the card under it
+            else:
+                self.label(layer, f"+{a['reward']}", x1 + cw - 22, y1 + 17, 11, hx("#ffd166"), bold=True)
+
+    def collector_progress(self):
+        """How many of the cosmetics the Collector achievement needs are owned: (have, total)."""
+        items = [i for i, it in ITEMS.items() if not (it.get("plus") or it.get("award"))]
+        pics = [p for p, info in GALLERY.items() if not info.get("plus")]
+        have = sum(i in self.owned for i in items) + sum(p in self.owned_pictures for p in pics)
+        return have, len(items) + len(pics)
+
+    def show_award_set(self, achievement):
+        self.award_view = achievement
+        self.switch_modal("award_set")
+
+    def equip_award_set(self):
+        name, *ids = AWARD_SETS[self.award_view]
+        for item_id in ids:
+            self.equipped[ITEMS[item_id]["cat"]] = item_id
+        self.save()
+        self.rebuild()
+        self.store_msg = f"{name} set equipped"
+        self.redraw_modal()
+
+    def draw_award_set(self):
+        """Preview of a set earned with an achievement: mini board, the three items, and progress or Equip."""
+        layer, cv = self.store, self.store.canvas
+        name, tile_id, bg_id, fx_id = AWARD_SETS[self.award_view]
+        tile, bg = ITEMS[tile_id], ITEMS[bg_id]
+        achievement = next(a for a in ACHIEVEMENTS if a["id"] == self.award_view)
+        unlocked = self.award_view in self.unlocked
+        self.label(layer, f"The reward for the {achievement['name']} achievement", DW / 2, 88, 14,
+                   hx(UI["text_soft"]))
+        size, x0, y0 = 196, DW / 2 - 98, 104
+        self.rrect(cv, x0 - 2, y0 - 2, x0 + size + 2, y0 + size + 2, 18, hx(bg["border"]))
+        self.rrect(cv, x0, y0, x0 + size, y0 + size, 16, (1, 1, 1, 1), texture=vgradient(even_stops(bg["stops"]), 64))
+        with cv:
+            Color(*hx(bg["star"]))
+            rnd = random.Random(5)
+            for _ in range(14):
+                r = rnd.uniform(1, 2.2) * self.u
+                sx, sy = self.pt(x0 + rnd.uniform(6, size - 6), y0 + rnd.uniform(6, size - 6))
+                Ellipse(pos=(sx - r, sy - r), size=(2 * r, 2 * r))
+        pad, gap = 12, 7
+        cell = (size - 2 * pad - 2 * gap) / 3
+        for i in range(9):  # a mini board in the set's tiles
+            r, c = divmod(i, 3)
+            x, y = x0 + pad + c * (cell + gap), y0 + pad + r * (cell + gap)
+            if i == 8:
+                self.rrect(cv, x, y, x + cell, y + cell, 9, hx(bg["slot"]))
+                continue
+            layer.add_widget(Tile(i + 1, i / 7, tile, cell * self.u, self.u, pos=self.pt(x, y + cell)))
+        for k, item_id in enumerate((tile_id, bg_id, fx_id)):
+            self.draw_store_row(ITEMS[item_id], 316 + k * 72)
+        if unlocked:
+            self.label(layer, self.store_msg or "Yours! Equip them one by one or all at once.", DW / 2, 546, 14,
+                       hx("#7fe0c0"), bold=True)
+            self.make_button(layer, 150, 562, 330, 600, "Equip all", self.equip_award_set, hx(UI["gold"]),
+                             hx(UI["gold_hi"]), size=16, into=self.modal_buttons)
+        else:
+            have, total = self.collector_progress()
+            self.label(layer, self.store_msg or f"{achievement['desc']} to unlock it", DW / 2, 548, 14,
+                       hx("#ffd166"), bold=True)
+            self.label(layer, f"{have} / {total} collected", DW / 2, 574, 13, hx(UI["text_soft"]))
+        self.make_button(layer, 40, 630, 130, 664, "Back", lambda: self.switch_modal("awards"),
+                         *self.toggle_colors(False), size=15, into=self.modal_buttons)
 
     def draw_store_row(self, item, y):
         layer, cv = self.store, self.store.canvas
@@ -2128,6 +2267,9 @@ class PuzzleGame(Widget):
         elif item.get("plus"):
             self.make_button(layer, x1, y1, x2, y2, "Plus", self.open_plus,
                              hx(UI["lilac"]), hx(UI["lilac_hi"]), size=15, into=self.modal_buttons)
+        elif item.get("award"):
+            self.make_button(layer, x1, y1, x2, y2, "Award", lambda i=item: self.award_msg(i),
+                             hx(UI["gold"]), hx(UI["gold_hi"]), size=15, into=self.modal_buttons)
         elif self.level < item.get("level", 0):
             self.make_button(layer, x1, y1, x2, y2, f"Lv {item['level']}", lambda i=item: self.locked_msg(i),
                              hx(UI["disabled"]), hx(UI["disabled_hi"]), size=15, into=self.modal_buttons)
@@ -2291,6 +2433,7 @@ class PuzzleGame(Widget):
         yesterday = (today - datetime.timedelta(days=1)).isoformat()
         self.daily_day = self.daily_streak + 1 if self.last_claim == yesterday else 1
         self.popup_visible = True
+        self.redraw_popup()  # must draw it: an invisible popup would swallow every tap (looks frozen)
         fade_in(self.popup, 0.3)
 
     def claim_daily(self):
@@ -2368,7 +2511,7 @@ class PuzzleGame(Widget):
 
         best = {k: max(1, v) for k, v in field("best", dict, {}).items() if type(v) is int}
         coins = max(0, field("coins", int, 0))
-        owned = ids("owned", {i for i, item in ITEMS.items() if not item.get("plus")})
+        owned = ids("owned", {i for i, item in ITEMS.items() if not (item.get("plus") or item.get("award"))})
         self.plus = field("plus", bool, False)  # cached entitlement for offline starts; Play corrects it
         equipped = {c: i for c, i in field("equipped", dict, {}).items()
                     if type(i) is str and i in ITEMS and ITEMS[i]["cat"] == c}
@@ -2389,7 +2532,8 @@ class PuzzleGame(Widget):
         style = field("photo_style", str, "original")
         self.photo_style = style if style in PHOTO_STYLES else "original"
         self.sound_on = field("sound", bool, True)
-        self.show_numbers = field("numbers", bool, True)
+        self.show_numbers = field("numbers", bool, False)  # picture tiles show no numbers unless switched on
+        self.peek_tip_shown = field("peek_tip", bool, False)
         # Players who already have a win skip the first-time tutorial.
         self.tutorial_done = field("tutorial", bool, False) or field("wins", int, 0) > 0
         self.haptics_on = field("haptics", bool, True)
@@ -2399,7 +2543,8 @@ class PuzzleGame(Widget):
         self.unlocked, self.mode, self.n = unlocked, mode, n
         for k, v in progress.items():
             setattr(self, k, v)
-        self.owned = owned | {i for i, item in ITEMS.items() if item["price"] == 0 and not item.get("plus")}
+        self.owned = owned | {i for i, item in ITEMS.items()
+                              if item["price"] == 0 and not (item.get("plus") or item.get("award"))}
         self.equipped = {**DEFAULTS, **{c: i for c, i in equipped.items() if self.owns(i)}}
         self.owned_pictures = owned_pictures | {p for p in PICTURES
                                                 if GALLERY[p]["price"] == 0 and not GALLERY[p].get("plus")}
@@ -2412,7 +2557,7 @@ class PuzzleGame(Widget):
                 "pictures": sorted(self.owned_pictures), "gallery": sorted(self.gallery),
                 "picture_choice": self.picture_choice, "photo": self.photo_file, "photo_style": self.photo_style,
                 "sound": self.sound_on, "haptics": self.haptics_on, "plus": self.plus, "numbers": self.show_numbers,
-                "tutorial": self.tutorial_done,
+                "tutorial": self.tutorial_done, "peek_tip": self.peek_tip_shown,
                 **{k: getattr(self, k) for k in PROGRESS}}
         # Write to a temp file and swap it in, so a crash or kill mid-write can't corrupt the save.
         tmp = self.save_file + ".tmp"

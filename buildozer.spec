@@ -36,7 +36,11 @@ android.allow_backup = True
 android.permissions = VIBRATE
 # Google Play Billing for Softslide Plus (billing.py). Play requires Billing Library 8+;
 # the library adds the com.android.vending.BILLING permission itself.
-android.gradle_dependencies = com.android.billingclient:billing:9.1.0
+# The two Kotlin entries fix "Duplicate class kotlin..." at Gradle's checkDebugDuplicateClasses: the billing
+# library's AndroidX deps bring kotlin-stdlib 1.8.22 while another dep brings kotlin-stdlib-jdk7/jdk8 1.6.21,
+# whose classes moved into kotlin-stdlib in 1.8. At 1.8.22 those two are empty shells, so pinning them
+# removes the duplicates. Raise all three together if a newer library needs a newer Kotlin.
+android.gradle_dependencies = com.android.billingclient:billing:9.1.0, org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22, org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22
 android.enable_androidx = True
 
 # python-for-android is pinned to one develop commit so builds are reproducible (this also fixes the

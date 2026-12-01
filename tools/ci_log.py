@@ -20,7 +20,8 @@ GROUP = re.compile(r"\[INFO\]:\s+((?:Prebuilding|Building|Postbuilding|Unpacking
                    r"|^# (Install platform|Check application requirements|Compile platform|Build the application.*|"
                    r"Package the application|Run .*gradlew.*)$|^> (Task :\S+)")
 ERROR = re.compile(r"\bERROR\b|\berror:|Error:|Command failed|FAILED|FAILURE|\* What went wrong|Traceback|"
-                   r"Exception|No such file|not found|not a supported wheel|cannot find|undefined reference", re.I)
+                   r"Exception|No such file|not found|not a supported wheel|cannot find|undefined reference|Duplicate class|"
+                   r"Caused by|Could not resolve|Conflict", re.I)
 NOISE = re.compile(r"Werror|strerror|-Wno-error|error\.h|errors?\.(c|o|py)|checking for|_error_|ErrorReturnCode_1: $"
                    r"|deprecat|warning:|performance hint|Declare '|Use an 'int' return type|allow an error code"
                    r"|not resolved: config\.pxi", re.I)  # known-harmless lines that also appear in good builds

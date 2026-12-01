@@ -13,7 +13,7 @@ A cozy, pastel sliding tile puzzle (3×3 to 6×6) written in Python. The primary
 - `tools/make_sounds.py` – generates the sound effects (stdlib synth, nothing to license) into `assets/sounds/`. Excluded from the APK.
 - `assets/icon.png` – 512×512 app icon, also used as the presplash. Generated once with Pillow; Pillow is **not** an app dependency.
 - `buildozer.spec` – Android packaging config (portrait, arm64-v8a + armeabi-v7a, minapi 24, `requirements = python3,kivy`).
-- `.github/workflows/android.yml` – CI build of a debug APK on `ubuntu-24.04`; uploads `bin/*.apk` as an artifact. Pip packages are pinned to exact versions and actions to commit SHAs (tag in a comment); `buildozer.spec` pins python-for-android via `p4a.branch` to a release tag, which also fixes the Kivy/Python versions. Bump these deliberately.
+- `.github/workflows/android.yml` – CI build of a debug APK on `ubuntu-24.04`; uploads `bin/*.apk` as an artifact. Pip packages are pinned to exact versions and actions to commit SHAs (tag in a comment); `buildozer.spec` pins python-for-android to a `develop` commit (`p4a.branch` + `p4a.commit`; the last release can't build the app, see the comment there), which also fixes the Kivy/Python versions. Bump these deliberately.
 - `.vscode/launch.json` – run configs: normal and debug mode.
 - `README.md` – short overview for the owner. `AGENTS.md` – this file.
 

@@ -8,6 +8,8 @@ version = 1.0
 source.dir = .
 source.include_exts = py,png,wav
 source.exclude_dirs = bin, .buildozer, .github, .vscode, __pycache__, tools, tests, docs, store, SoftSlide
+# The picture art source; the game loads the PNGs rendered from it (tools/make_pictures.py).
+source.exclude_patterns = pictures.py
 
 requirements = python3,kivy
 
@@ -32,6 +34,10 @@ android.accept_sdk_license = True
 android.allow_backup = True
 # Short vibrations for slides and wins (a normal permission: no prompt).
 android.permissions = VIBRATE
+# Google Play Billing for Softslide Plus (billing.py). Play requires Billing Library 8+;
+# the library adds the com.android.vending.BILLING permission itself.
+android.gradle_dependencies = com.android.billingclient:billing:9.1.0
+android.enable_androidx = True
 
 # python-for-android is pinned to one develop commit so builds are reproducible (this also fixes the
 # Kivy and Python versions, which come from its recipes). The latest release, v2026.05.09, can't build

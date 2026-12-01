@@ -61,7 +61,7 @@ def lived_in(g):
     g.frac_shown = g.xp / main.xp_needed(g.level)
     g.owned |= {"strawberry", "matcha", "bubble", "cherry", "lavender", "butterflies"}
     g.owned_pictures |= {"moon", "kitty"}
-    g.gallery |= {"sunset", "rainbow", "smiley", "moon"}
+    g.gallery |= {"sunset_sea", "rainbow", "smiley", "moon"}
     g.unlocked |= {"first", "stars", "streak5", "daily1", "picture"}
 
 

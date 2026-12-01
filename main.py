@@ -46,11 +46,10 @@ from kivy.uix.label import Label  # noqa: E402
 from kivy.uix.widget import Widget  # noqa: E402
 from kivy.utils import get_color_from_hex as hx, platform  # noqa: E402
 
+import billing  # noqa: E402
 import daily  # noqa: E402
 import device  # noqa: E402
 import solver  # noqa: E402
-import pictures  # noqa: E402
-from pictures import PICTURES, SIZE as PIC_SIZE  # noqa: E402
 
 # Layout is designed on a 480x690 canvas (y grows downward) and scaled to fit the screen.
 DW, DH = 480, 690
@@ -117,16 +116,55 @@ BACK_EXIT_WINDOW = 2.0  # seconds: a second back press within this closes the ap
 # Picture gallery: display name, price and level per picture (price 0 = owned from the start).
 # Solving a picture for the first time adds it to the gallery and pays PICTURE_BONUS.
 GALLERY = {
-    "sunset": dict(name="Sunset", price=0), "rings": dict(name="Dream Rings", price=0),
+    "sunset_sea": dict(name="Sunset", price=0), "rings": dict(name="Dream Rings", price=0),
     "planet": dict(name="Planet", price=0), "rainbow": dict(name="Rainbow", price=0),
     "smiley": dict(name="Sunny", price=0), "mountains": dict(name="Peaks", price=150),
     "moon": dict(name="Moon Nap", price=200), "hearts": dict(name="Hearts", price=250),
     "blossom": dict(name="Blossom", price=300, level=2), "kitty": dict(name="Kitty", price=400, level=3),
+    "mushrooms": dict(name="Mushrooms", price=200), "rainy_window": dict(name="Rainy Café", price=250),
+    "seaside": dict(name="Seaside", price=300, level=2), "northern_lights": dict(name="Aurora", price=350, level=4),
+    # Softslide Plus: the "Cozy Café" pack (owned with Plus, never sold for coins)
+    "teacup": dict(name="Teacup", price=0, plus=True), "boba": dict(name="Bubble Tea", price=0, plus=True),
+    "bunny": dict(name="Bunny", price=0, plus=True), "cake": dict(name="Shortcake", price=0, plus=True),
+    "macarons": dict(name="Macarons", price=0, plus=True), "donut": dict(name="Donut", price=0, plus=True),
+    "plant": dict(name="Monstera", price=0, plus=True),
+    "happy_cloud": dict(name="Happy Cloud", price=0, plus=True),
 }
+GALLERY_PAGE = 12  # cards per gallery page (4 x 3)
+PICTURES = tuple(GALLERY)
+# The art is drawn by pictures.py and rendered offline by tools/make_pictures.py into these PNGs.
+PICTURE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "pictures")
+PIC_PX = 720  # picture PNG size (pictures.SIZE); divisible by 3, 4, 5 and 6
 PICTURE_BONUS = 30
 PHOTO, RANDOM = "photo", "random"  # special picture choices next to the GALLERY ids
-THUMB = 96  # gallery thumbnail size in pixels
+THUMB = 120  # gallery thumbnail PNG size (pictures.THUMB)
 PHOTO_PX = 720  # the photo's center square is resized to this; divisible by 3, 4, 5 and 6
+
+
+def _style_shader(body):
+    """GLSL ES fragment shader for a photo style; `body` turns vec4 c into vec3 rgb (l = luminance)."""
+    return ("$HEADER$\nvoid main(void) {\n"
+            "    vec4 c = frag_color * texture2D(texture0, tex_coord0);\n"
+            "    float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));\n"
+            f"    vec3 rgb = c.rgb;\n{body}\n"
+            "    gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), c.a);\n}\n")
+
+
+# Looks for the player's photo puzzle, run on the GPU (a per-pixel Python filter would take seconds).
+# "original" is free; the others are part of Softslide Plus.
+PHOTO_STYLES = {
+    "original": dict(name="Original", fs=None),
+    "pastel": dict(name="Pastel", fs=_style_shader(
+        "    rgb = mix(vec3(l), rgb, 0.75);\n    rgb = mix(rgb, vec3(1.0, 0.86, 0.92), 0.22);")),
+    "dreamy": dict(name="Dreamy", fs=_style_shader(
+        "    rgb = (rgb - 0.5) * 0.8 + 0.5;\n    rgb = mix(rgb, vec3(0.80, 0.72, 1.0), 0.25);")),
+    "vintage": dict(name="Vintage", fs=_style_shader(
+        "    vec3 sepia = vec3(dot(rgb, vec3(0.393, 0.769, 0.189)), dot(rgb, vec3(0.349, 0.686, 0.168)),"
+        " dot(rgb, vec3(0.272, 0.534, 0.131)));\n"
+        "    rgb = mix(rgb, sepia, 0.6) * 0.88 + vec3(0.07, 0.05, 0.03);")),
+    "mono": dict(name="Soft Mono", fs=_style_shader(
+        "    rgb = vec3(l * 0.9 + 0.06) * vec3(1.0, 0.98, 0.97);")),
+}
 
 # Sound name and optional (milliseconds, strength 1-255) vibration for game events.
 FEEDBACK = {
@@ -168,7 +206,7 @@ ACHIEVEMENTS = [
     dict(id="wins50", name="Obsessed", desc="Solve 50 puzzles", reward=200,
          test=lambda g: g.wins >= 50),
     dict(id="collector", name="Collector", desc="Own every cosmetic", reward=300,
-         test=lambda g: len(g.owned) == len(ITEMS)),
+         test=lambda g: all(i in g.owned for i, item in ITEMS.items() if not item.get("plus"))),
 ]
 
 
@@ -212,6 +250,11 @@ SHOP = {
         dict(id="velvet", name="Royal Velvet", tag="Fit for puzzle royalty", price=600, level=8,
              hue=(0.72, 0.8), grad=[(0, .35, .95), (.45, .8, .6), (.55, .85, .5), (1, .6, .8)],
              style="metal"),
+        dict(id="opal", name="Opal Glow", tag="Iridescent, dreamy shimmer", price=0, plus=True,
+             hue=(0.5, 1.3), grad=[(0, .1, 1.0), (.45, .28, .96), (.55, .32, .92), (1, .14, 1.0)],
+             text="dark", style="metal"),
+        dict(id="cloud", name="Cloud Nine", tag="Soft as a nap in the sky", price=0, plus=True,
+             hue=(0.55, 0.68), grad=[(0, .04, 1.0), (1, .2, .97)], radius=0.32, text="dark", style="bubble"),
     ],
     "bg": [
         dict(id="dusk", name="Rosy Dusk", tag="Soft sparkles, sunset feels", price=0,
@@ -241,6 +284,12 @@ SHOP = {
         dict(id="forest", name="Midnight Forest", tag="Fireflies in the dark", price=400, level=6,
              stops=["#03140e", "#0b3d2a", "#02100a"], star="#d6ff8a", star_alpha=0.9, star_scale=1.6,
              panel="#062016", border="#3fbf7f", slot="#041610"),
+        dict(id="sorbet", name="Peach Sorbet", tag="Sweet, warm and glowy", price=0, plus=True,
+             stops=["#3b1d33", "#9c4d62", "#f0a07f"], star="#fff0d9", star_alpha=0.8,
+             panel="#34192c", border="#ffc2a8", slot="#261322"),
+        dict(id="cafe", name="Starlit Café", tag="Cocoa skies and fairy lights", price=0, plus=True,
+             stops=["#1a1020", "#3d2433", "#6b4034"], star="#ffd59e", star_alpha=0.95, star_scale=1.5,
+             panel="#24151f", border="#e6b07e", slot="#180d15"),
     ],
     "fx": [
         dict(id="confetti", name="Pastel Confetti", tag="A soft little party", price=0,
@@ -255,6 +304,10 @@ SHOP = {
              swatch=["#ff6b9d", "#ff3d6e", "#ffb3c8", "#ffffff"], pattern="ring"),
         dict(id="snow", name="Snowfall", tag="A quiet winter wonderland", price=450, level=7,
              swatch=["#ffffff", "#dff4ff", "#bfe6ff"], pattern="scatter"),
+        dict(id="petals", name="Petal Shower", tag="A soft drift of pink petals", price=0, plus=True,
+             swatch=["#ffb7d5", "#ffd1e3", "#ff9ec4", "#fff0f6"], pattern="scatter"),
+        dict(id="starlight", name="Starlight", tag="A twinkly burst of tiny stars", price=0, plus=True,
+             swatch=["#fff6c9", "#ffd166", "#ffffff", "#cdb4db"], pattern="ring"),
     ],
 }
 for _cat, _items in SHOP.items():
@@ -262,6 +315,7 @@ for _cat, _items in SHOP.items():
         _item["cat"] = _cat
 ITEMS = {item["id"]: item for items in SHOP.values() for item in items}
 DEFAULTS = {cat: items[0]["id"] for cat, items in SHOP.items()}
+assert not set(ITEMS) & set(PICTURES), "shop item and picture ids must differ (previews look them up by id)"
 TABS = [("tiles", "Tiles"), ("bg", "Backgrounds"), ("fx", "Effects")]
 STORE_ROWS = 6
 
@@ -405,8 +459,9 @@ class PuzzleGame(Widget):
         self.save_file = save_file
         self.data_dir = os.path.dirname(save_file)
         self.sounds = device.Sounds()
-        self.picture_cache, self.render_jobs, self.prerender_event, self.thumb_tex = {}, {}, None, {}
-        self.photo_texture, self.picking = None, False
+        self.plus_price, self.buying, self.gallery_page = "€2", False, 0
+        self.picture_cache, self.thumb_tex = {}, {}
+        self.photo_texture, self.photo_source, self.picking, self.style_fbos = None, None, False, {}
         self.load_save()
         if self.photo_file and not self.load_photo(self.photo_file):
             self.photo_file = ""
@@ -434,62 +489,46 @@ class PuzzleGame(Widget):
         self.check_daily()
         self.bind(size=self.on_resize, pos=self.on_resize)
         Clock.schedule_interval(self.tick, 0.25)
-        Clock.schedule_once(lambda dt: self.start_prerender(), 1.5)
         Window.bind(on_keyboard=self.on_keyboard)
+        # Google Play is the source of truth for Plus; the saved flag only covers offline starts.
+        self.billing = billing.Store(self.set_plus, self.set_plus_price, self.plus_message, debug=DEBUG)
 
-    def start_prerender(self):
-        if self.prerender_event is None:
-            self.prerender_event = Clock.schedule_interval(self.prerender_step, 0)
+    # ---------- images ----------
+    def rgba_rows(self, source, size, style="original"):
+        """Draw a texture into a size x size offscreen buffer (optionally in a photo style) and return RGBA
+        bytes with row 0 at the top: slice-able for tiles, and upright when blitted into a texture."""
+        pixels = self.styled(source, style, size).pixels  # bottom row first
+        row = size * 4
+        return b"".join(pixels[(size - 1 - y) * row:(size - y) * row] for y in range(size))
 
-    def picture_waiting(self):
-        return self.picture in PICTURES and self.picture not in self.picture_cache
+    @staticmethod
+    def texture_from(data, size):
+        tex = Texture.create(size=(size, size), colorfmt="rgba")
+        tex.blit_buffer(data, colorfmt="rgba", bufferfmt="ubyte")
+        return tex
 
-    def next_render(self):
-        """What to render next: the picture on the board, then gallery thumbnails, then owned pictures."""
-        if self.picture_waiting():
-            return self.picture
-        for name in PICTURES:
-            if ("thumb", name) not in self.picture_cache:
-                return ("thumb", name)
-        return next((p for p in PICTURES if p in self.owned_pictures and p not in self.picture_cache), None)
-
-    def prerender_step(self, dt):
-        """Render picture rows within a small per-frame budget; a Python thread would starve the UI (GIL).
-
-        The picture on the board goes first (with a larger budget); others render in the background.
-        """
-        end = time.perf_counter() + (0.008 if self.picture_waiting() else 0.004)
-        while time.perf_counter() < end:
-            key = self.next_render()
-            if key is None:
-                self.prerender_event = None
-                return False
-            # Partial renders are kept per key, so switching priority never loses work.
-            if key not in self.render_jobs:
-                rows = pictures.rows(key[1], THUMB) if isinstance(key, tuple) else pictures.rows(key)
-                self.render_jobs[key] = (rows, [])
-            rows, done = self.render_jobs[key]
-            row = next(rows, None)
-            if row is not None:
-                done.append(row)
-                continue
-            self.picture_cache[key] = b"".join(done)
-            del self.render_jobs[key]
-            if key == self.picture:
-                self.draw_tiles()  # swap the placeholder number tiles for picture tiles
-            elif isinstance(key, tuple) and self.modal == "gallery" and self.thumbs_ready():
-                self.redraw_modal()
-
-    def thumbs_ready(self):
-        return all(("thumb", name) in self.picture_cache for name in PICTURES)
+    def load_picture(self, name):
+        """RGBA bytes of a gallery picture from its PNG, or None if the file can't be loaded."""
+        if name not in self.picture_cache:
+            try:
+                tex = CoreImage(os.path.join(PICTURE_DIR, name + ".png"), nocache=True).texture
+            except Exception:
+                return None
+            # Only the picture on the board (and the player's photo) stay in memory: 2 MB each.
+            for key in [k for k in self.picture_cache if (k[0] if isinstance(k, tuple) else k) != PHOTO]:
+                del self.picture_cache[key]
+            self.picture_cache[name] = self.rgba_rows(tex, PIC_PX)
+        return self.picture_cache[name]
 
     def thumb(self, name):
-        """Gallery thumbnail texture, or None while it's still rendering."""
-        if name not in self.thumb_tex and ("thumb", name) in self.picture_cache:
-            tex = Texture.create(size=(THUMB, THUMB), colorfmt="rgba")
-            tex.blit_buffer(self.picture_cache[("thumb", name)], colorfmt="rgba", bufferfmt="ubyte")
-            self.thumb_tex[name] = tex
-        return self.thumb_tex.get(name)
+        """Gallery thumbnail texture, or None if the file can't be loaded."""
+        if name not in self.thumb_tex:
+            try:
+                tex = CoreImage(os.path.join(PICTURE_DIR, "thumbs", name + ".png"), nocache=True).texture
+            except Exception:
+                return None
+            self.thumb_tex[name] = self.texture_from(self.rgba_rows(tex, THUMB), THUMB)
+        return self.thumb_tex[name]
 
     # ---------- sound & haptics ----------
     def feedback(self, event):
@@ -586,6 +625,17 @@ class PuzzleGame(Widget):
         lbl.pos = (sx, sy - lbl.height / 2)
         layer.add_widget(lbl)
 
+    @staticmethod
+    def heart_mesh(sx, sy, r):
+        """Filled heart centered on screen point (sx, sy); call inside a canvas block after a Color."""
+        verts = [sx, sy, 0, 0]
+        for k in range(41):
+            t = 2 * math.pi * k / 40
+            hx_ = 16 * math.sin(t) ** 3
+            hy_ = 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
+            verts += [sx + hx_ / 16 * r, sy + (hy_ + 2) / 16 * r, 0, 0]
+        Mesh(vertices=verts, indices=list(range(42)), mode="triangle_fan")
+
     def star(self, canvas, cx, cy, r, color):
         sx, sy = self.pt(cx, cy)
         verts = [sx, sy, 0, 0]
@@ -660,6 +710,16 @@ class PuzzleGame(Widget):
         self.label(self.bg, TITLE, DW / 2, 36, 36, hx(UI["title"]), bold=True)
         if DEBUG:
             self.label(self.bg, "DEBUG", 12, 14, 11, hx("#ff5f5f"), bold=True, left=True)
+        if self.plus:  # supporter heart; tapping it opens the thank-you screen
+            sx, sy = self.pt(436, 34)
+            with self.bg.canvas:
+                tint = Color(*hx("#ff8fb3"))
+                self.heart_mesh(sx, sy, 12 * self.u)
+            self.buttons.append({"box": (418, 18, 456, 50), "tint": tint, "label": None, "action": self.open_plus,
+                                 "color": hx("#ff8fb3"), "hover": hx("#ffc2d6")})
+        else:
+            self.make_button(self.bg, 404, 20, 458, 46, "Plus", self.open_plus, hx(UI["lilac"]),
+                             hx(UI["lilac_hi"]), size=13)
         self.label(self.bg, self.mode_line(), DW / 2, 66, 13, hx(UI["text"]), bold=True)
         if self.wins == 0:
             hint = "Tap a tile or swipe to slide" if TOUCH else "Click, swipe or use the arrow keys"
@@ -722,15 +782,14 @@ class PuzzleGame(Widget):
     def picture_tiles(self):
         """One texture per tile, sliced from the current picture (cached per picture and size).
 
-        Returns None while the picture is still rendering; prerender_step redraws the tiles when it's ready.
+        Returns None if the picture can't be loaded; the board then shows number tiles.
         """
         key = (self.picture, self.n)
         if key not in self.picture_cache:
-            full = self.picture_cache.get(self.picture)
+            full = self.picture_cache.get(PHOTO) if self.picture == PHOTO else self.load_picture(self.picture)
             if full is None:
-                self.start_prerender()
                 return None
-            size = PHOTO_PX if self.picture == PHOTO else PIC_SIZE
+            size = PHOTO_PX if self.picture == PHOTO else PIC_PX
             step, row = size // self.n, size * 4
             slices = []
             for i in range(self.n * self.n):
@@ -757,21 +816,58 @@ class PuzzleGame(Widget):
         if tex is None or min(tex.size) < 12:
             return False
         side = min(tex.size)
-        fbo = Fbo(size=(PHOTO_PX, PHOTO_PX))
+        self.photo_source = tex.get_region((tex.width - side) // 2, (tex.height - side) // 2, side, side)
+        self.style_fbos = {k: v for k, v in self.style_fbos.items() if k[1] != PHOTO}
+        self.apply_photo_style()
+        return True
+
+    def styled(self, source, style, size):
+        """Offscreen render of `source` in a photo style; returns the Fbo (its .texture can be drawn)."""
+        fbo = Fbo(size=(size, size))
+        fs = PHOTO_STYLES[style]["fs"]
+        if fs:
+            fbo.shader.fs = fs
+            if not fbo.shader.success:  # the device's GPU rejected the shader: show the photo unstyled
+                fbo = Fbo(size=(size, size))
         with fbo:
             Color(1, 1, 1, 1)
-            Rectangle(size=(PHOTO_PX, PHOTO_PX),
-                      texture=tex.get_region((tex.width - side) // 2, (tex.height - side) // 2, side, side))
+            Rectangle(size=(size, size), texture=source)
         fbo.draw()
-        row = PHOTO_PX * 4
-        pixels = fbo.pixels  # bottom row first
-        data = b"".join(pixels[(PHOTO_PX - 1 - y) * row:(PHOTO_PX - y) * row] for y in range(PHOTO_PX))
+        return fbo
+
+    def style_preview(self, style, source_key):
+        """Small cached preview of a style, on the player's photo or a sample picture."""
+        key = (style, source_key)
+        if key not in self.style_fbos:
+            source = self.photo_source if source_key == PHOTO else self.thumb(source_key)
+            if source is None:
+                return None
+            # Read the pixels back into a plain texture: drawn directly, the Fbo texture shows upside down,
+            # and RoundedRectangle ignores texture coordinates, so flipping them doesn't help.
+            self.style_fbos[key] = self.texture_from(self.rgba_rows(source, 112, style), 112)
+        return self.style_fbos[key]
+
+    def apply_photo_style(self):
+        """(Re)build the photo puzzle image in the current style and refresh the tiles."""
+        if self.photo_source is None:
+            return
+        style = self.photo_style if (self.plus or self.photo_style == "original") else "original"
+        data = self.rgba_rows(self.photo_source, PHOTO_PX, style)
         for key in [k for k in self.picture_cache if isinstance(k, tuple) and k[0] == PHOTO]:
             del self.picture_cache[key]
         self.picture_cache[PHOTO] = data
-        self.photo_texture = Texture.create(size=(PHOTO_PX, PHOTO_PX), colorfmt="rgba")
-        self.photo_texture.blit_buffer(data, colorfmt="rgba", bufferfmt="ubyte")
-        return True
+        self.photo_texture = self.texture_from(data, PHOTO_PX)
+        if getattr(self, "picture", None) == PHOTO and getattr(self, "tiles", None):  # not during startup
+            self.draw_tiles()
+
+    def set_photo_style(self, style):
+        if PHOTO_STYLES[style]["fs"] and not self.plus:
+            self.open_plus()
+            return
+        self.photo_style = style
+        self.apply_photo_style()
+        self.save()
+        self.redraw_modal()
 
     def pick_photo(self):
         if not self.picking:
@@ -791,16 +887,72 @@ class PuzzleGame(Widget):
         if path or failed:
             self.toast("Couldn't open that photo. Try another one?")
 
+    # ---------- Softslide Plus ----------
+    def owns(self, item_id):
+        return bool(self.plus) if ITEMS[item_id].get("plus") else item_id in self.owned
+
+    @property
+    def available_pictures(self):
+        plus = {p for p in PICTURES if GALLERY[p].get("plus")} if self.plus else set()
+        return self.owned_pictures | plus
+
+    def open_plus(self):
+        if self.modal:
+            self.switch_modal("plus")
+        else:
+            self.open_modal("plus")
+
+    def buy_plus(self):
+        self.buying = True
+        self.store_msg = ""
+        self.billing.buy()
+
+    def set_plus(self, owned):
+        """Called by billing.Store on the Kivy thread whenever Google Play reports the entitlement."""
+        if owned == self.plus:
+            self.buying = False
+            return
+        self.plus = owned
+        if owned:
+            self.store_msg = "Thank you for supporting Softslide!" if self.buying else "Softslide Plus restored"
+        else:  # refunded: put back free items
+            for cat, item_id in list(self.equipped.items()):
+                if ITEMS[item_id].get("plus"):
+                    self.equipped[cat] = DEFAULTS[cat]
+            if GALLERY.get(self.picture_choice, {}).get("plus"):
+                self.picture_choice = RANDOM
+            self.photo_style = "original"
+            self.apply_photo_style()
+        self.save()
+        self.rebuild()
+        if owned and not self.modal:  # e.g. a pending payment completed while playing
+            self.toast(self.store_msg)
+        if owned and self.buying:
+            self.feedback("coin")
+            self.effect_petals()
+        self.buying = False
+
+    def set_plus_price(self, price):
+        self.plus_price = price
+        if self.modal == "plus":
+            self.redraw_modal()
+
+    def plus_message(self, text, waiting=False):
+        if not waiting:  # the purchase ended without Plus (cancelled, failed, unavailable)
+            self.buying = False
+        if self.modal:
+            self.store_msg = text
+            self.redraw_modal()
+        else:
+            self.toast(text)
+
     def choose_picture(self):
         choice = self.picture_choice
         if choice == PHOTO and self.photo_texture:
             return PHOTO
-        if choice in self.owned_pictures:
+        if choice in self.available_pictures:
             return choice
-        owned = sorted(self.owned_pictures)
-        # Prefer pictures that are already rendered, so the board shows the picture right away.
-        ready = [p for p in owned if p in self.picture_cache]
-        return random.choice(ready or owned)
+        return random.choice(sorted(self.available_pictures))
 
     def move_tile(self, v, r, c):
         tile = self.tiles[v]
@@ -1100,7 +1252,8 @@ class PuzzleGame(Widget):
         fade_in(self.tiles[self.n * self.n], 0.35)
         effects = {"confetti": self.effect_confetti, "gold_rush": self.effect_gold_rush,
                    "fireworks": self.effect_fireworks, "love": self.effect_love, "snow": self.effect_snow,
-                   "butterflies": self.effect_butterflies}
+                   "butterflies": self.effect_butterflies, "petals": self.effect_petals,
+                   "starlight": self.effect_starlight}
         effects[self.equipped["fx"]]()
         self.feedback("win")
         self.events.append(Clock.schedule_once(self.show_overlay, 0.9))
@@ -1261,6 +1414,29 @@ class PuzzleGame(Widget):
                        self.top + random.uniform(0, 500) * u, random.uniform(-0.7, 0.7) * u,
                        -random.uniform(2, 4) * u, random.uniform(1.5, 4) * u, gravity=0, drag=1.0)
 
+    def effect_petals(self):
+        """Petals tumbling down (the coin shape flips its width, which reads as a turning petal)."""
+        u = self.u
+        colors = ITEMS["petals"]["swatch"]
+        for _ in range(130):
+            self.spawn("coin", hx(random.choice(colors)), random.uniform(self.x, self.right),
+                       self.top + random.uniform(10, 560) * u, random.uniform(-1.4, 1.4) * u,
+                       -random.uniform(1.2, 2.6) * u, random.uniform(4, 7) * u,
+                       gravity=0.04, drag=0.995, va=random.uniform(0.05, 0.14))
+
+    def effect_starlight(self):
+        for i in range(3):
+            self.events.append(Clock.schedule_once(lambda dt: self.starlight_burst(), i * 0.28))
+
+    def starlight_burst(self):
+        u = self.u
+        x, y = self.pt(DW / 2 + random.uniform(-90, 90), BOARD_Y + BOARD_SIZE / 2 + random.uniform(-90, 90))
+        colors = ITEMS["starlight"]["swatch"]
+        for _ in range(60):
+            ang, sp = random.uniform(0, 2 * math.pi), random.uniform(1.5, 6.5) * u
+            self.spawn("dot", hx(random.choice(colors)), x, y, math.cos(ang) * sp, math.sin(ang) * sp,
+                       random.uniform(1.5, 3.5) * u, gravity=0.02, drag=0.96, life=random.uniform(0.8, 1.6))
+
     def step_particles(self, dt):
         f = min(dt * 60, 3)
         u = self.u
@@ -1330,13 +1506,13 @@ class PuzzleGame(Widget):
 
     # ---------- modals: store, game modes, achievements ----------
     def open_modal(self, kind):
-        self.modal, self.store_msg, self.menu_n = kind, "", self.n
+        self.modal, self.store_msg, self.menu_n, self.gallery_page = kind, "", self.n, 0
         self.redraw_modal()
         fade_in(self.store, 0.18)
 
     def switch_modal(self, kind):
         """Go to another modal without resetting the board size picked in the modes menu."""
-        self.modal, self.store_msg = kind, ""
+        self.modal, self.store_msg, self.gallery_page = kind, "", 0
         self.redraw_modal()
 
     def close_modal(self):
@@ -1358,10 +1534,11 @@ class PuzzleGame(Widget):
             Rectangle(pos=self.pos, size=self.size)
         self.rrect(cv, 20, 26, 460, 684, 26, hx(UI["shadow"]))
         self.bordered(cv, 20, 20, 460, 678, 26, hx(UI["panel"]), hx(UI["accent"]))
-        title = {"store": "STORE", "modes": "GAME MODE", "awards": "ACHIEVEMENTS", "gallery": "GALLERY"}[self.modal]
+        title = {"store": "STORE", "modes": "GAME MODE", "awards": "ACHIEVEMENTS", "gallery": "GALLERY",
+                 "plus": "SOFTSLIDE PLUS", "photo": "YOUR PHOTO"}[self.modal]
         self.label(layer, title, DW / 2, 56, 30, (1, 1, 1, 1), bold=True)
         {"store": self.draw_store, "modes": self.draw_modes, "awards": self.draw_awards,
-         "gallery": self.draw_gallery}[self.modal]()
+         "gallery": self.draw_gallery, "plus": self.draw_plus, "photo": self.draw_photo}[self.modal]()
         self.make_button(layer, 170, 630, 310, 664, "Close", self.close_modal, hx(UI["lilac"]), hx(UI["lilac_hi"]),
                          size=16, into=self.modal_buttons)
 
@@ -1382,6 +1559,9 @@ class PuzzleGame(Widget):
         self.redraw_modal()
 
     def buy(self, item):
+        if item.get("plus"):
+            self.open_plus()
+            return
         if self.level < item.get("level", 0) or item["id"] in self.owned:
             return
         if self.coins < item["price"]:
@@ -1472,28 +1652,56 @@ class PuzzleGame(Widget):
 
     def draw_gallery(self):
         layer = self.store
-        self.label(layer, f"{len(self.gallery)} / {len(PICTURES)} solved", 150, 92, 15, hx("#ffd166"), bold=True)
+        free = [p for p in PICTURES if not GALLERY[p].get("plus")]
+        pages = [[PHOTO, RANDOM] + free]
+        pages[0], extra = pages[0][:GALLERY_PAGE], pages[0][GALLERY_PAGE:]
+        while extra:
+            pages.append(extra[:GALLERY_PAGE])
+            extra = extra[GALLERY_PAGE:]
+        pages.append([p for p in PICTURES if GALLERY[p].get("plus")])
+        page = self.gallery_page = max(0, min(self.gallery_page, len(pages) - 1))
+        plus_page = page == len(pages) - 1
+        if plus_page:
+            self.label(layer, "Cozy Café  ·  Softslide Plus", 150, 92, 15, hx(UI["lilac_hi"]), bold=True)
+        else:
+            solvable = self.available_pictures
+            self.label(layer, f"{len(self.gallery & solvable)} / {len(solvable)} solved", 150, 92, 15,
+                       hx("#ffd166"), bold=True)
         self.coin_amount(layer, self.coins, 340, 92, 18)
-        if not self.thumbs_ready():
-            self.start_prerender()
-        cards = [PHOTO, RANDOM] + list(PICTURES)
         cw, ch = (400 - 30) / 4, 150
-        for i, key in enumerate(cards):
+        for i, key in enumerate(pages[page]):
             x1, y1 = 40 + (i % 4) * (cw + 10), 112 + (i // 4) * (ch + 10)
             self.draw_gallery_card(key, x1, y1, cw, ch)
+        if plus_page and not self.plus:
+            self.label(layer, "Eight cozy pictures, part of Softslide Plus", DW / 2, 458, 14, hx(UI["text_soft"]))
+            self.make_button(layer, 150, 480, 330, 520, "See Plus", self.open_plus, hx(UI["lilac"]),
+                             hx(UI["lilac_hi"]), size=16, into=self.modal_buttons)
         if self.store_msg:
             self.label(layer, self.store_msg, DW / 2, 612, 14, hx("#ffd166"), bold=True)
+        self.label(layer, f"{page + 1}/{len(pages)}", 140, 647, 13, hx(UI["text_soft"]), bold=True)
+        if page > 0:
+            self.make_button(layer, 40, 630, 110, 664, "<", lambda: self.set_gallery_page(-1),
+                             *self.toggle_colors(False), size=18, into=self.modal_buttons)
+        if page < len(pages) - 1:
+            self.make_button(layer, 370, 630, 440, 664, ">", lambda: self.set_gallery_page(1),
+                             *self.toggle_colors(True), size=18, into=self.modal_buttons)
+
+    def set_gallery_page(self, delta):
+        self.gallery_page, self.store_msg = self.gallery_page + delta, ""
+        self.redraw_modal()
 
     def draw_gallery_card(self, key, x1, y1, cw, ch):
         layer, cv = self.store, self.store.canvas
         x2, y2, cx = x1 + cw, y1 + ch, x1 + cw / 2
         info = GALLERY.get(key, {})
-        owned = key in (PHOTO, RANDOM) or key in self.owned_pictures
+        owned = key in (PHOTO, RANDOM) or key in self.available_pictures
         locked = not owned and self.level < info.get("level", 0)
         if key == PHOTO:
             action = (lambda: self.play_picture(PHOTO)) if self.photo_texture else self.pick_photo
         elif key == RANDOM or owned:
             action = lambda k=key: self.play_picture(k)
+        elif info.get("plus"):
+            action = self.open_plus
         elif locked:
             action = lambda k=key: self.locked_picture(k)
         else:
@@ -1519,7 +1727,8 @@ class PuzzleGame(Widget):
         sy = y1 + ts + 46
         if key == PHOTO:
             if self.photo_texture:
-                btn = self.make_button(layer, x1 + 10, sy - 12, x2 - 10, sy + 12, "Change", self.pick_photo,
+                btn = self.make_button(layer, x1 + 10, sy - 12, x2 - 10, sy + 12, "Edit",
+                                       lambda: self.switch_modal("photo"),
                                        hx(UI["mint"]), hx(UI["mint_hi"]), size=12, into=self.modal_buttons)
                 self.modal_buttons.remove(btn)
                 self.modal_buttons.insert(0, btn)  # checked before the card under it
@@ -1532,10 +1741,107 @@ class PuzzleGame(Widget):
             self.label(layer, "Solved", cx + 6, sy, 12, hx("#7fe0c0"), bold=True)
         elif owned:
             self.label(layer, "New", cx, sy, 12, hx(UI["text_soft"]))
+        elif info.get("plus"):
+            self.label(layer, "Plus", cx, sy, 12, hx(UI["lilac_hi"]), bold=True)
         elif locked:
             self.label(layer, f"Level {info['level']}", cx, sy, 12, hx(UI["text_muted"]), bold=True)
         else:
             self.coin_amount(layer, info["price"], cx, sy, 13)
+
+    def draw_plus(self):
+        """The Softslide Plus screen: what's included, the purchase button, and a thank-you once owned."""
+        layer, cv = self.store, self.store.canvas
+        self.label(layer, "Cozy extras that support a tiny indie game", DW / 2, 90, 14, hx(UI["text_soft"]))
+        sample = PHOTO if self.photo_source is not None else "sunset_sea"
+        rows = [("Cozy Café pack", "8 new pictures for your gallery", ["teacup", "boba", "macarons", "happy_cloud"]),
+                ("4 photo styles", "Pastel · Dreamy · Vintage · Soft Mono",
+                 [("style", st) for st in ("pastel", "dreamy", "vintage", "mono")]),
+                ("2 tile styles", "Opal Glow  ·  Cloud Nine", ["opal", "cloud"]),
+                ("2 backgrounds", "Peach Sorbet  ·  Starlit Café", ["sorbet", "cafe"]),
+                ("2 win effects", "Petal Shower  ·  Starlight", ["petals", "starlight"]),
+                ("Supporter heart", "A little heart on your main screen", [])]
+        for i, (name, desc, previews) in enumerate(rows):
+            y = 104 + i * 56
+            self.bordered(cv, 40, y, 440, y + 50, 14, hx(UI["card"]), hx(UI["card_border"]), 1)
+            self.label(layer, name, 54, y + 17, 15, (1, 1, 1, 1), bold=True, left=True)
+            self.label(layer, desc, 54, y + 35, 11, hx(UI["text_soft"]), left=True)
+            s = 36
+            for k, key in enumerate(reversed(previews)):
+                x = 430 - (k + 1) * s - k * 6
+                if isinstance(key, tuple):
+                    tex = self.style_preview(key[1], sample)
+                    self.rrect(cv, x, y + 7, x + s, y + 7 + s, 9, (1, 1, 1, 1) if tex else hx(UI["preview"]),
+                               texture=tex)
+                elif key in PICTURES:
+                    tex = self.thumb(key)
+                    self.rrect(cv, x, y + 7, x + s, y + 7 + s, 9, (1, 1, 1, 1) if tex else hx(UI["preview"]),
+                               texture=tex)
+                else:
+                    self.draw_preview(ITEMS[key], x, y + 7, s)
+            if not previews:
+                sx, sy = self.pt(412, y + 25)
+                with cv:
+                    Color(*hx("#ff8fb3"))
+                    self.heart_mesh(sx, sy, 14 * self.u)
+        if self.plus:
+            sx, sy = self.pt(DW / 2, 458)
+            with cv:
+                Color(*hx("#ff8fb3"))
+                self.heart_mesh(sx, sy, 16 * self.u)
+            self.label(layer, "You have Plus. Thank you!", DW / 2, 494, 20, (1, 1, 1, 1), bold=True)
+            self.label(layer, "Your support keeps Softslide cozy and ad-free.", DW / 2, 520, 13,
+                       hx(UI["text_soft"]))
+        else:
+            self.make_button(layer, 110, 446, 370, 490, f"Get Plus  ·  {self.plus_price}", self.buy_plus,
+                             hx(UI["primary"]), hx(UI["primary_hi"]), size=19, into=self.modal_buttons)
+            self.label(layer, "One-time purchase. No ads, no subscriptions.", DW / 2, 512, 12,
+                       hx(UI["text_muted"]))
+            self.label(layer, "Everything else in Softslide stays free.", DW / 2, 530, 12, hx(UI["text_muted"]))
+        if self.billing.simulated:
+            if self.plus:
+                self.make_button(layer, 170, 556, 310, 588, "Reset (debug)", self.billing.reset_simulated,
+                                 *self.toggle_colors(False), size=13, into=self.modal_buttons)
+        elif device.ANDROID:
+            self.make_button(layer, 160, 556, 320, 588, "Restore purchase", self.billing.restore,
+                             *self.toggle_colors(False), size=13, into=self.modal_buttons)
+        else:
+            self.label(layer, "Purchases are available in the Android app", DW / 2, 572, 12, hx(UI["text_muted"]))
+        if self.store_msg:
+            self.label(layer, self.store_msg, DW / 2, 612, 14, hx("#ffd166"), bold=True)
+
+    def draw_photo(self):
+        """Your photo: big preview, styles (Original free, the rest Plus), choose another, play."""
+        layer, cv = self.store, self.store.canvas
+        if self.photo_texture is None:
+            self.switch_modal("gallery")
+            return
+        self.rrect(cv, 134, 88, 346, 300, 18, hx(UI["shadow"]))
+        self.rrect(cv, 136, 84, 344, 292, 16, (1, 1, 1, 1), texture=self.photo_texture)
+        self.label(layer, "STYLE", DW / 2, 322, 12, hx(UI["text_muted"]), bold=True)
+        cw = (400 - 4 * 8) / 5
+        for i, (style, info) in enumerate(PHOTO_STYLES.items()):
+            x1, y1 = 40 + i * (cw + 8), 336
+            locked = info["fs"] is not None and not self.plus
+            current = style == self.photo_style
+            if current:
+                self.rrect(cv, x1 - 2, y1 - 2, x1 + cw + 2, y1 + 108, 14, hx("#ffd166"))
+            self.make_button(layer, x1, y1, x1 + cw, y1 + 106, "", lambda st=style: self.set_photo_style(st),
+                             hx(UI["card"]), hx(UI["tab_hi"]), into=self.modal_buttons)
+            tex = self.style_preview(style, PHOTO)
+            ts = cw - 12
+            self.rrect(cv, x1 + 6, y1 + 6, x1 + 6 + ts, y1 + 6 + ts, 10, (1, 1, 1, 0.45 if locked else 1),
+                       texture=tex)
+            self.label(layer, info["name"], x1 + cw / 2, y1 + ts + 20, 11, (1, 1, 1, 1), bold=True)
+            if locked:
+                self.label(layer, "Plus", x1 + cw / 2, y1 + ts + 36, 11, hx(UI["lilac_hi"]), bold=True)
+        self.make_button(layer, 60, 468, 232, 508, "New photo", self.pick_photo, hx(UI["mint"]), hx(UI["mint_hi"]),
+                         size=15, into=self.modal_buttons)
+        self.make_button(layer, 248, 468, 420, 508, "Play", lambda: self.play_picture(PHOTO),
+                         *self.toggle_colors(True), size=15, into=self.modal_buttons)
+        if not self.plus:
+            self.label(layer, "Photo styles are part of Softslide Plus", DW / 2, 534, 12, hx(UI["text_muted"]))
+        if self.store_msg:
+            self.label(layer, self.store_msg, DW / 2, 612, 14, hx("#ffd166"), bold=True)
 
     def buy_picture(self, key):
         price = GALLERY[key]["price"]
@@ -1547,7 +1853,6 @@ class PuzzleGame(Widget):
             self.feedback("coin")
             self.store_msg = f"{GALLERY[key]['name']} added. Tap it to play!"
             self.save()
-            self.start_prerender()
             self.update_hud()
         self.redraw_modal()
 
@@ -1582,9 +1887,12 @@ class PuzzleGame(Widget):
         x1, y1, x2, y2 = 342, y + 14, 430, y + 50
         if equipped:
             self.label(layer, "Equipped", (x1 + x2) / 2, y + 32, 14, hx("#7fe0c0"), bold=True)
-        elif item["id"] in self.owned:
+        elif self.owns(item["id"]):
             self.make_button(layer, x1, y1, x2, y2, "Equip", lambda i=item: self.equip(i),
                              hx(UI["mint"]), hx(UI["mint_hi"]), size=15, into=self.modal_buttons)
+        elif item.get("plus"):
+            self.make_button(layer, x1, y1, x2, y2, "Plus", self.open_plus,
+                             hx(UI["lilac"]), hx(UI["lilac_hi"]), size=15, into=self.modal_buttons)
         elif self.level < item.get("level", 0):
             self.make_button(layer, x1, y1, x2, y2, f"Lv {item['level']}", lambda i=item: self.locked_msg(i),
                              hx(UI["disabled"]), hx(UI["disabled_hi"]), size=15, into=self.modal_buttons)
@@ -1801,7 +2109,8 @@ class PuzzleGame(Widget):
 
         best = {k: max(1, v) for k, v in field("best", dict, {}).items() if type(v) is int}
         coins = max(0, field("coins", int, 0))
-        owned = ids("owned", ITEMS)
+        owned = ids("owned", {i for i, item in ITEMS.items() if not item.get("plus")})
+        self.plus = field("plus", bool, False)  # cached entitlement for offline starts; Play corrects it
         equipped = {c: i for c, i in field("equipped", dict, {}).items()
                     if type(i) is str and i in ITEMS and ITEMS[i]["cat"] == c}
         progress = {k: max(d, field(k, int, d)) for k, d in PROGRESS.items()}
@@ -1812,12 +2121,14 @@ class PuzzleGame(Widget):
         mode = mode if mode in MODES else "classic"
         n = field("n", int, 4)
         n = n if n in SIZES else 4
-        owned_pictures = ids("pictures", PICTURES)
+        owned_pictures = ids("pictures", {p for p in PICTURES if not GALLERY[p].get("plus")})
         gallery = ids("gallery", PICTURES)
         choice = field("picture_choice", str, RANDOM)
         choice = choice if choice in PICTURES or choice in (PHOTO, RANDOM) else RANDOM
         photo = os.path.basename(field("photo", str, ""))  # a file name in the data folder, never a path
         photo = photo if photo.startswith("photo-") else ""
+        style = field("photo_style", str, "original")
+        self.photo_style = style if style in PHOTO_STYLES else "original"
         self.sound_on = field("sound", bool, True)
         self.haptics_on = field("haptics", bool, True)
         # A valid save always has xp below the next level; a larger value would stall the level-up loop.
@@ -1826,9 +2137,10 @@ class PuzzleGame(Widget):
         self.unlocked, self.mode, self.n = unlocked, mode, n
         for k, v in progress.items():
             setattr(self, k, v)
-        self.owned = owned | {i for i, item in ITEMS.items() if item["price"] == 0}
-        self.equipped = {**DEFAULTS, **{c: i for c, i in equipped.items() if i in self.owned}}
-        self.owned_pictures = owned_pictures | {p for p in PICTURES if GALLERY[p]["price"] == 0}
+        self.owned = owned | {i for i, item in ITEMS.items() if item["price"] == 0 and not item.get("plus")}
+        self.equipped = {**DEFAULTS, **{c: i for c, i in equipped.items() if self.owns(i)}}
+        self.owned_pictures = owned_pictures | {p for p in PICTURES
+                                                if GALLERY[p]["price"] == 0 and not GALLERY[p].get("plus")}
         self.gallery, self.picture_choice, self.photo_file = gallery, choice, photo
 
     def save(self):
@@ -1836,8 +2148,8 @@ class PuzzleGame(Widget):
                 "last_claim": self.last_claim, "daily_done": self.daily_done,
                 "achievements": sorted(self.unlocked), "mode": self.mode, "n": self.n,
                 "pictures": sorted(self.owned_pictures), "gallery": sorted(self.gallery),
-                "picture_choice": self.picture_choice, "photo": self.photo_file,
-                "sound": self.sound_on, "haptics": self.haptics_on,
+                "picture_choice": self.picture_choice, "photo": self.photo_file, "photo_style": self.photo_style,
+                "sound": self.sound_on, "haptics": self.haptics_on, "plus": self.plus,
                 **{k: getattr(self, k) for k in PROGRESS}}
         # Write to a temp file and swap it in, so a crash or kill mid-write can't corrupt the save.
         tmp = self.save_file + ".tmp"

@@ -40,6 +40,13 @@ Google Play signs the app for users ("Play App Signing"); you sign uploads with 
 First upload only: Play Console asks you to enroll in Play App Signing; accept the default
 (Google-generated app signing key).
 
+## Softslide Plus (in-app purchase)
+- The product (`softslide_plus`, €2.00) is created in Play Console once an AAB with the billing library has
+  been uploaded to any track. Setup and test-purchase steps: `store/LISTING.md` → "Softslide Plus product".
+- Purchases only work in builds installed from Google Play (a testing track), not in a sideloaded debug APK.
+  On a sideloaded APK the Plus screen shows "Purchases aren't available right now".
+- To try the purchase flow on a computer: `python main.py --debug` uses a simulated store.
+
 ## Before the very first upload
 - [ ] A debug APK from CI installed and played on a real phone: sounds, vibration, Share on the Daily
       win panel, choosing a photo (try a portrait photo taken with the camera), back button behaviour.

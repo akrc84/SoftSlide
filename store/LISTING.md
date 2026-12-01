@@ -23,8 +23,8 @@ A cozy pastel sliding puzzle. No ads, no pressure, just calm little wins.
 Slide, breathe, solve. Softslide is a calm, pastel take on the classic sliding tile puzzle, made for cozy
 breaks, commutes and winding down before bed.
 
-NO ADS. NO PAYMENTS. JUST PUZZLES.
-Everything in Softslide is earned by playing. There are no ads, no in-app purchases and no accounts.
+NO ADS. NO PRESSURE. JUST PUZZLES.
+There are no ads, no accounts and nothing to grind. Coins, styles and pictures are all earned by playing.
 
 FIVE WAYS TO PLAY
 • Chill – no timer, no pressure, just vibes
@@ -37,7 +37,8 @@ BOARDS FROM 3×3 TO 6×6
 Start small and work up to the big brain 6×6. Stuck? A gentle hint shows the next tile to slide.
 
 A GALLERY TO FILL
-Collect and complete pretty pictures: sunsets, a sleepy moon, cherry blossoms, a happy kitty and more.
+Collect and complete dreamy pictures: a sunset sea, northern lights, a rainy café window, a seaside town,
+cherry blossoms, a sleepy moon, a happy kitty and more.
 Each new picture you solve joins your gallery.
 
 MAKE IT YOURS
@@ -47,8 +48,16 @@ backgrounds (Cherry Blossom, Aurora, Lavender Haze…) and sweet win effects lik
 LITTLE WINS EVERY DAY
 Stars for smooth solves, streaks, levels, achievements and a daily treat with a kind affirmation.
 
+SOFTSLIDE PLUS (OPTIONAL)
+Love Softslide? One small, one-time purchase supports a tiny indie game and adds cozy extras: the Cozy
+Café picture pack (8 pictures: teacup, bubble tea, bunny, shortcake, macarons, donut, monstera and a happy
+cloud), 4 photo styles for your own photo puzzles (Pastel, Dreamy, Vintage, Soft Mono), two tile styles,
+two backgrounds, two win effects and a supporter heart. No subscriptions, and everything else stays free.
+
 Soft sounds and gentle haptics, all of which you can turn off. Your progress stays on your device.
 ```
+
+**In-app products:** see "Softslide Plus product" below.
 
 **Category:** Game → Puzzle  **Tags:** Puzzle, Casual, Relaxing (pick from Play's list)
 
@@ -75,19 +84,52 @@ Regenerate the screenshots and feature graphic after visual changes: `python too
 13: that puts the app under the stricter Families policy. "Could the app unintentionally appeal to
 children?" → No (it's a general audience puzzle; the style is cozy, not childish).
 
-**Content rating (IARC questionnaire):** Category **Game** (Puzzle). Answer **No** to violence, fear, sexual
-content, language, controlled substances, crude humor, gambling and simulated gambling (coins are earned
-in-game only, there are no random paid rewards), user interaction/chat, sharing location, and digital
-purchases. Expected result: Everyone / PEGI 3.
+**Content rating (IARC questionnaire):** Category **Game** (Puzzle). Answer **Yes** to "digital purchases"
+(Softslide Plus). Answer **No** to violence, fear, sexual content, language, controlled substances, crude
+humor, gambling and simulated gambling (coins are earned in-game only and never sold; there are no random
+paid rewards), user interaction/chat and sharing location. Expected result: Everyone / PEGI 3, with an
+"In-app purchases" notice.
 
-**Data safety:**
-- Does your app collect or share any of the required user data types? **No.**
-  (Progress and the chosen photo stay on the device and are never sent anywhere. On-device processing
-  doesn't count as collection.)
-- Is all user data encrypted in transit? Not applicable (no data leaves the device).
-- Account deletion: not applicable (no accounts).
+**Data safety:** Softslide itself sends nothing anywhere: progress and photos stay on the device. But the
+Google Play Billing Library (needed for Softslide Plus) is part of the app, and Google counts what an SDK
+sends as your app's collection. It talks to the Play Store app about purchases, and it uploads diagnostic
+logs about billing calls to Google (it adds the INTERNET permission for that). Google doesn't publish an
+exact list, so declare it honestly rather than answering "No data collected":
+
+- Does your app collect or share any of the required user data types? **Yes.**
+- Is all user data encrypted in transit? **Yes** (Google's libraries use HTTPS).
+- Account creation: **No accounts.** Data deletion: no data is held by you; answer that users can't
+  request deletion from you (or link the privacy policy, which explains there's nothing stored).
+- Data types to declare:
+
+| Data type | Collected / shared | Purpose | Optional? | Ephemeral? |
+|---|---|---|---|---|
+| Financial info → **Purchase history** | Collected, not shared | App functionality (unlocking and restoring Softslide Plus) | Yes (only if the user buys Plus) | No |
+| App info and performance → **Diagnostics** | Collected, not shared | App functionality (Google Play billing diagnostics) | No | No |
+
+- **Don't declare** User payment info (card numbers): Google Play collects it directly and the app never
+  sees it, which Google's help page explicitly exempts.
+- Transfers to Google as the billing service provider count as collection, not "sharing".
+- After the first AAB upload, check **App bundle explorer → Permissions** in Play Console: expect
+  VIBRATE, com.android.vending.BILLING, INTERNET and ACCESS_NETWORK_STATE, and nothing else. If anything
+  else shows up (a library added it), revisit these answers.
 
 **Government apps / Financial features / Health / News:** No / None / No / No.
+
+## Softslide Plus product (Monetize with Play → Products → One-time products)
+Needs a payments (merchant) profile on your developer account, and at least one uploaded AAB that
+contains the billing library (any release from now on).
+- **Product ID:** `softslide_plus` (must match `PRODUCT_ID` in `billing.py`; it can never be reused)
+- **Name:** Softslide Plus
+- **Description:** Cozy Café picture pack (8 pictures), 4 photo styles, 2 tile styles, 2 backgrounds, 2 win
+  effects and a supporter heart.
+- **Purchase option:** buy, one-time (non-consumable); **price €2.00** as the default, and let Play convert
+  other countries' prices
+- **Activate** the product. The app reads the localized price from Play.
+
+**Testing purchases without paying:** Play Console → Settings → License testing → add your testers'
+Google accounts. They see test cards ("Test card, always approves", "slow test card" for pending) in the
+purchase sheet. A test purchase can be refunded in Order management to check that Plus is taken away.
 
 ## Testing before production (new personal accounts)
 If your developer account is a personal account created after Nov 13, 2023, Google requires a **closed

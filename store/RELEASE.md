@@ -11,14 +11,23 @@ Every build runs the unit tests first and checks the native libraries for 16 KB 
 
 Google Play signs the app for users ("Play App Signing"); you sign uploads with your own **upload key**.
 
-1. Create the keystore (needs a JDK; `keytool` comes with it). Pick strong passwords and keep them:
+Do this yourself in a PowerShell window; never paste the passwords into a chat or a file in this repo.
+
+1. Create the keystore in a folder **outside** the project. `keytool` comes with Java; on the dev PC it's
+   in `C:\Program Files\Microsoft\jdk-11.0.12.7-hotspot\bin` (on another machine, plain `keytool` if Java is
+   on the PATH):
+   ```powershell
+   mkdir "$HOME\Documents\Softslide-keys"
+   cd "$HOME\Documents\Softslide-keys"
+   & "C:\Program Files\Microsoft\jdk-11.0.12.7-hotspot\bin\keytool.exe" -genkeypair -v -keystore softslide-upload.keystore -alias softslide -keyalg RSA -keysize 4096 -validity 10000
    ```
-   keytool -genkeypair -v -keystore softslide-upload.keystore -alias softslide -keyalg RSA -keysize 4096 -validity 10000
-   ```
-2. **Back it up** somewhere safe outside this repo (password manager / encrypted drive). Never commit it.
-   If it's lost, Google can reset the upload key, but it takes time.
-3. Turn it into text for GitHub:
-   - PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("softslide-upload.keystore")) | Set-Clipboard`
+   It asks for a password twice (choose a strong one), then name/organization (fill in or press Enter)
+   and `yes` to confirm. Java 9+ creates a PKCS12 keystore, where the key uses the same password.
+2. **Back it up** now: the `.keystore` file plus its password, somewhere safe outside this PC (password
+   manager or encrypted cloud storage). Never commit it (`.gitignore` blocks `*.keystore`/`*.jks`).
+   If it's lost, Google can reset the upload key, but it takes days and a support request.
+3. Copy it as text for GitHub:
+   - PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\Documents\Softslide-keys\softslide-upload.keystore")) | Set-Clipboard`
    - Git Bash: `base64 -w0 softslide-upload.keystore`
 4. In the repo: **Settings → Secrets and variables → Actions → New repository secret**, add:
    | Secret | Value |
@@ -26,7 +35,9 @@ Google Play signs the app for users ("Play App Signing"); you sign uploads with 
    | `KEYSTORE_BASE64` | the base64 text from step 3 |
    | `KEYSTORE_PASSWORD` | the keystore password |
    | `KEY_ALIAS` | `softslide` |
-   | `KEY_PASSWORD` | the key password (same as the keystore password if you didn't set one) |
+   | `KEY_PASSWORD` | the same password (PKCS12 keystores use one password) |
+5. Test: **Actions → Build Android app → Run workflow**, pick the branch, tick **release**. The run should
+   produce the `softslide-release-aab` artifact; a missing secret is reported clearly in the log.
 
 ## Each release
 

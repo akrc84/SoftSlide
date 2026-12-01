@@ -53,9 +53,18 @@ jobs:
           path: ~/.buildozer
           key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
 
-      - name: Build debug APK
+      # The build runs in phases (tools/ci_build.py) so a failure points at one step. Each step folds its log
+      # into collapsible sections, and on failure writes the likely error lines to the run's summary page
+      # (tools/ci_log.py); full logs are uploaded as the "build-logs" artifact.
+      - name: 1. Install Android SDK, NDK and python-for-android
+        run: python tools/ci_log.py 1-tools python tools/ci_build.py tools
+
+      - name: 2. Compile Python, Kivy and native libraries
+        run: python tools/ci_log.py 2-libs python tools/ci_build.py libs
+
+      - name: 3. Package debug APK (Gradle)
         if: env.RELEASE != 'true'
-        run: buildozer android debug
+        run: python tools/ci_log.py 3-debug python tools/ci_build.py debug
 
       - name: Restore release keystore
         if: env.RELEASE == 'true'
@@ -68,14 +77,14 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
 
-      - name: Build signed release AAB
+      - name: 3. Package signed release AAB (Gradle)
         if: env.RELEASE == 'true'
         env:
           P4A_RELEASE_KEYSTORE: ${{ runner.temp }}/release.keystore
           P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
           P4A_RELEASE_KEYALIAS: ${{ secrets.KEY_ALIAS }}
           P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.KEY_PASSWORD }}
-        run: buildozer android release
+        run: python tools/ci_log.py 3-release python tools/ci_build.py release
 
       - name: List app permissions
         if: env.RELEASE != 'true'
@@ -92,6 +101,13 @@ jobs:
           for pkg in "${pkgs[@]}"; do
             bash tools/check_16kb.sh "$pkg"
           done
+
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: build-logs
+          path: build-logs/
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: env.RELEASE != 'true'

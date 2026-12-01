@@ -21,3 +21,6 @@ __pycache__/
 
 # Logs (e.g. CI logs saved locally)
 *.log
+
+# CI build logs (tools/ci_log.py)
+build-logs/

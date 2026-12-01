@@ -1,0 +1,1526 @@
+"""Softslide - a pastel sliding tile puzzle for Android and desktop, built with Kivy.
+
+Controls: tap a tile (or a whole row/column) to slide it, or swipe anywhere.
+Desktop extras: arrow keys / WASD, N or R = new game, 3-6 = board size, H = hint.
+Modes: Chill, Daily Puzzle, Picture, Time Rush and Move Limit.
+Solving boards earns coins to spend on cosmetics in the Store.
+Star ratings, win streaks, XP levels, achievements and a daily login reward keep players coming back.
+
+Run with --debug (or SLIDE_DEBUG=1) to use a separate save that starts with 10000 coins.
+"""
+import colorsys
+import datetime
+import json
+import math
+import os
+import random
+import sys
+import threading
+import time
+
+# Must be stripped before Kivy parses sys.argv.
+DEBUG = "--debug" in sys.argv or os.environ.get("SLIDE_DEBUG") == "1"
+if "--debug" in sys.argv:
+    sys.argv.remove("--debug")
+
+from kivy.config import Config  # noqa: E402
+
+Config.set("graphics", "width", "480")
+Config.set("graphics", "height", "690")
+Config.set("input", "mouse", "mouse,multitouch_on_demand")
+# Anti-aliasing; Kivy caps this at 4 and falls back to none if the device can't do it.
+Config.set("graphics", "multisamples", "4")
+
+from kivy.animation import Animation  # noqa: E402
+from kivy.app import App  # noqa: E402
+from kivy.clock import Clock  # noqa: E402
+from kivy.core.window import Window  # noqa: E402
+from kivy.graphics import Color, Ellipse, Mesh, Quad, Rectangle, RoundedRectangle, SmoothLine  # noqa: E402
+from kivy.graphics.texture import Texture  # noqa: E402
+from kivy.properties import NumericProperty  # noqa: E402
+from kivy.uix.label import Label  # noqa: E402
+from kivy.uix.widget import Widget  # noqa: E402
+from kivy.utils import get_color_from_hex as hx, platform  # noqa: E402
+
+import solver  # noqa: E402
+import pictures  # noqa: E402
+from pictures import PICTURES, SIZE as PIC_SIZE  # noqa: E402
+
+# Layout is designed on a 480x690 canvas (y grows downward) and scaled to fit the screen.
+DW, DH = 480, 690
+BOARD_X, BOARD_Y, BOARD_SIZE = 30, 180, 420
+PAD, GAP = 12, 10
+ANIM_TIME = 0.12
+TITLE = "softslide"
+# Soft "berry dusk" interface palette; theme-specific colors live in SHOP backgrounds.
+UI = dict(
+    primary="#e8749a", primary_hi="#f28fb0", lilac="#9d82d9", lilac_hi="#b29be3",
+    mint="#4fb99a", mint_hi="#66cdb0", peach="#f29e6b", peach_hi="#f7b48a",
+    gold="#e3a63c", gold_hi="#efbb5c", accent="#ffb3c8",
+    title="#fff4f8", title_shadow="#3a1838", text="#fbe3ef", text_soft="#e3c3d9", text_muted="#c79fbc",
+    shadow="#1a0c1f", shadow_soft="#1f0f24", panel="#2c1a35", overlay="#2e1b38",
+    card="#3b2346", card_border="#6a4572", card_won="#4a2c4f", locked_text="#d2b8cc",
+    tab="#4b2c56", tab_hi="#5e3a6a", disabled="#4d3a55", disabled_hi="#5d4866",
+    lost="#3a1a32", lost_border="#ff8a8a", star_off="#5a3f63", star_shadow="#2a1530",
+    today="#5a3a1e", preview="#24142c", bg="#2a1633",
+)
+CONFETTI = ["#ffafcc", "#ffd6a5", "#fdffb6", "#caffbf", "#a0c4ff", "#cdb4db", "#ffffff"]
+GOLD = ["#ffd166", "#f4b400", "#ffe08a", "#e6a100"]
+WIN_WORDS = ["Iconic!", "Chef's kiss!", "Gorgeous!", "Big brain!", "You did it!", "Nailed it!", "So smooth!"]
+AFFIRMATIONS = [
+    "You're doing amazing, keep going", "Small steps still count", "Proud of you for showing up",
+    "One puzzle at a time", "Hydrate, stretch, solve puzzles", "Protect your peace (and your streak)",
+    "You've got this", "Soft life, sharp mind",
+]
+DIRS = {"up": (1, 0), "w": (1, 0), "down": (-1, 0), "s": (-1, 0),
+        "left": (0, 1), "a": (0, 1), "right": (0, -1), "d": (0, -1)}
+ARROW_KEYS = {273: "up", 274: "down", 275: "right", 276: "left"}
+TOUCH = platform in ("android", "ios")
+SIZES = (3, 4, 5, 6)
+DEBUG_COINS = 10000
+
+# Coins earned per solved board, by size, plus a bonus for beating your best.
+REWARD = {3: 10, 4: 25, 5: 60, 6: 120}
+NEW_BEST_BONUS = 15
+HINT_COST = 10
+
+# Max moves for 3 and 2 stars; stars multiply the coin reward.
+STAR_MOVES = {3: (40, 80), 4: (120, 240), 5: (300, 550), 6: (600, 1100)}
+STAR_MULT = {1: 1.0, 2: 1.5, 3: 2.0}
+# Each consecutive solve adds +10% coins, capped at +50%. Starting a new game mid-board resets it.
+STREAK_STEP, STREAK_CAP = 0.1, 0.5
+DAILY = [20, 30, 40, 50, 60, 80, 150]
+PROGRESS = {"level": 1, "xp": 0, "wins": 0, "streak": 0, "daily_streak": 0,
+            "daily_count": 0, "daily_moves": 0}
+
+MODES = {
+    "classic": dict(name="Chill", tag="No timer, no pressure. Just vibes"),
+    "daily": dict(name="Daily Puzzle", tag="Same 4×4 board for everyone today"),
+    "picture": dict(name="Picture", tag="Piece together a dreamy picture"),
+    "timed": dict(name="Time Rush", tag="Race the clock for 1.5x coins"),
+    "moves": dict(name="Move Limit", tag="Every move counts. 1.5x coins"),
+}
+MODE_MULT = {"timed": 1.5, "moves": 1.5}
+TIME_LIMIT = {3: 60, 4: 180, 5: 360, 6: 600}
+MOVE_LIMIT = {3: 80, 4: 240, 5: 550, 6: 1100}
+DAILY_CHALLENGE_BONUS = 50
+
+# Achievements are checked after every solve, purchase and level-up; `test` gets the game.
+ACHIEVEMENTS = [
+    dict(id="first", name="First Slide", desc="Solve your first puzzle", reward=20,
+         test=lambda g: g.wins >= 1),
+    dict(id="stars", name="Star Student", desc="Earn 3 stars on a board", reward=30,
+         test=lambda g: g.won and g.stars == 3),
+    dict(id="streak5", name="On Fire", desc="Reach a 5-win streak", reward=50,
+         test=lambda g: g.streak >= 5),
+    dict(id="streak10", name="Unstoppable", desc="Reach a 10-win streak", reward=150,
+         test=lambda g: g.streak >= 10),
+    dict(id="speed", name="Speed Demon", desc="Solve 3×3 in under 20 sec", reward=40,
+         test=lambda g: g.won and g.n == 3 and g.elapsed < 20),
+    dict(id="big5", name="Big League", desc="Solve a 5×5 board", reward=60,
+         test=lambda g: g.won and g.n == 5),
+    dict(id="big6", name="Big Brain", desc="Solve a 6×6 board", reward=150,
+         test=lambda g: g.won and g.n == 6),
+    dict(id="daily1", name="Daily Dose", desc="Finish a daily puzzle", reward=40,
+         test=lambda g: g.daily_count >= 1),
+    dict(id="daily7", name="Daily Ritual", desc="Finish 7 daily puzzles", reward=150,
+         test=lambda g: g.daily_count >= 7),
+    dict(id="picture", name="Art Lover", desc="Solve a picture puzzle", reward=40,
+         test=lambda g: g.won and g.mode == "picture"),
+    dict(id="timed", name="Beat the Clock", desc="Win a Time Rush game", reward=50,
+         test=lambda g: g.won and g.mode == "timed"),
+    dict(id="moves", name="Move Master", desc="Win a Move Limit game", reward=50,
+         test=lambda g: g.won and g.mode == "moves"),
+    dict(id="pure", name="Pure Skill", desc="Solve 5×5 with no hints", reward=100,
+         test=lambda g: g.won and g.n >= 5 and g.hints_used == 0),
+    dict(id="level10", name="Veteran", desc="Reach level 10", reward=200,
+         test=lambda g: g.level >= 10),
+    dict(id="wins50", name="Obsessed", desc="Solve 50 puzzles", reward=200,
+         test=lambda g: g.wins >= 50),
+    dict(id="collector", name="Collector", desc="Own every cosmetic", reward=300,
+         test=lambda g: len(g.owned) == len(ITEMS)),
+]
+
+
+def xp_needed(level):
+    return 100 + 50 * (level - 1)
+
+# Tile skins: hue range across tiles 1..N, gradient as (t, saturation, value) from top to bottom.
+# The first item of each category is the free default; any price-0 item is owned from the start.
+SHOP = {
+    "tiles": [
+        dict(id="pastel", name="Pastel Dream", tag="Soft rainbow, zero stress", price=0,
+             hue=(0.72, 1.42), grad=[(0, .2, 1.0), (1, .4, .95)], text="dark"),
+        dict(id="classic", name="Classic", tag="The original cool-to-warm glow", price=0,
+             hue=(0.52, 0.88), grad=[(0, .42, 1.0), (1, .78, .8)]),
+        dict(id="strawberry", name="Strawberry Milk", tag="Sweet, pink and a little extra", price=120,
+             hue=(0.94, 0.99), grad=[(0, .16, 1.0), (1, .36, .98)], text="dark"),
+        dict(id="butter", name="Butter Yellow", tag="Soft, sunny and warm", price=150,
+             hue=(0.12, 0.16), grad=[(0, .18, 1.0), (1, .42, .98)], text="dark"),
+        dict(id="matcha", name="Matcha Latte", tag="Calm, earthy and creamy", price=200,
+             hue=(0.2, 0.3), grad=[(0, .2, .96), (1, .45, .8)], text="dark"),
+        dict(id="mint", name="Mint Condition", tag="Fresh, cool and minty clean", price=100,
+             hue=(0.40, 0.56), grad=[(0, .2, 1.0), (1, .45, .9)], text="dark"),
+        dict(id="sunset", name="Sunset Strip", tag="Golden hour, every hour", price=150,
+             hue=(0.93, 1.13), grad=[(0, .45, 1.0), (1, .85, .88)]),
+        dict(id="neon", name="Neon Nights", tag="Glow-in-the-dark arcade vibes", price=200,
+             hue=(0.92, 0.5), grad=[(0, .7, .24), (1, .8, .1)], text="neon", style="neon"),
+        dict(id="bubble", name="Bubble Wrap", tag="Pop-tastic round tiles", price=300,
+             hue=(0.0, 0.85), grad=[(0, .3, 1.0), (1, .62, .93)], radius=0.5, style="bubble"),
+        dict(id="midas", name="Midas Touch", tag="Everything you slide turns to gold", price=500,
+             hue=(0.11, 0.135), grad=[(0, .25, 1.0), (.45, .8, .85), (.55, .9, .72), (1, .55, .98)],
+             text="dark", style="metal"),
+        dict(id="mono", name="Monochrome", tag="Classy shades of grey", price=150, level=2,
+             hue=(0, 0), grad=[(0, 0, .97), (1, 0, .72)], text="dark", tint=0),
+        dict(id="y2k", name="Y2K Chrome", tag="Shiny, glossy, very 2003", price=400, level=4,
+             hue=(0.82, 0.95), grad=[(0, .04, 1.0), (.45, .22, .82), (.55, .28, .72), (1, .08, .98)],
+             text="dark", style="metal"),
+        dict(id="seaglass", name="Sea Glass", tag="Smoothed by the tide", price=250, level=3,
+             hue=(0.45, 0.62), grad=[(0, .12, 1.0), (1, .5, .86)], text="dark"),
+        dict(id="lava", name="Lava Lamp", tag="Groovy molten glow", price=400, level=5,
+             hue=(0.0, 0.1), grad=[(0, .8, .3), (1, .9, .12)], text="neon", style="neon"),
+        dict(id="velvet", name="Royal Velvet", tag="Fit for puzzle royalty", price=600, level=8,
+             hue=(0.72, 0.8), grad=[(0, .35, .95), (.45, .8, .6), (.55, .85, .5), (1, .6, .8)],
+             style="metal"),
+    ],
+    "bg": [
+        dict(id="dusk", name="Rosy Dusk", tag="Soft sparkles, sunset feels", price=0,
+             stops=["#2a1633", "#5c2f5a", "#a8577a"], star="#ffd6e7", star_alpha=0.85,
+             panel="#2c1834", border="#ff9ebb", slot="#20112a"),
+        dict(id="twilight", name="Twilight", tag="A calm, starry night", price=0,
+             stops=["#0f0c29", "#302b63", "#24243e"], star="#b4b4ff",
+             panel="#1c1840", border="#4a4290", slot="#141130"),
+        dict(id="deep_sea", name="Deep Sea", tag="Dive into the deep blue", price=120,
+             stops=["#0a4d68", "#05284a", "#020b1a"], star="#9be7ff", star_alpha=0.35, star_scale=2.2,
+             panel="#06263f", border="#1f7a99", slot="#041a2c"),
+        dict(id="cherry", name="Cherry Blossom", tag="Petals drifting at dusk", price=200,
+             stops=["#2a0c2c", "#5e1f4f", "#2a0c2c"], star="#ffb7d5", star_alpha=0.8, star_scale=1.8,
+             petal=True, panel="#2c1030", border="#ff8fb8", slot="#1e0a22"),
+        dict(id="aurora", name="Aurora Borealis", tag="Northern lights on demand", price=250,
+             stops=["#041322", "#0b5d57", "#2b1452"], star="#d9fff4",
+             panel="#0b2030", border="#2fd3a5", slot="#071624"),
+        dict(id="golden", name="Golden Hour", tag="That 6pm glow, all day long", price=200,
+             stops=["#2b1a3d", "#8a4a6b", "#e59a72"], star="#ffe3b3",
+             panel="#2d1a33", border="#ffc59e", slot="#22132a"),
+        dict(id="lavender", name="Lavender Haze", tag="Dreamy purple daze", price=250, level=2,
+             stops=["#1f1838", "#4a3a7a", "#8e79c4"], star="#efe6ff",
+             panel="#251d40", border="#c7b5ff", slot="#1a1430"),
+        dict(id="synthwave", name="Synthwave", tag="Retro neon sunset vibes", price=350, level=4,
+             stops=["#12062a", "#3d0f5c", "#a3245e"], star="#ff9de6",
+             panel="#1d0a33", border="#ff5fa2", slot="#140726"),
+        dict(id="forest", name="Midnight Forest", tag="Fireflies in the dark", price=400, level=6,
+             stops=["#03140e", "#0b3d2a", "#02100a"], star="#d6ff8a", star_alpha=0.9, star_scale=1.6,
+             panel="#062016", border="#3fbf7f", slot="#041610"),
+    ],
+    "fx": [
+        dict(id="confetti", name="Pastel Confetti", tag="A soft little party", price=0,
+             swatch=CONFETTI, pattern="scatter"),
+        dict(id="butterflies", name="Butterflies", tag="Fluttery, floaty, magical", price=350, level=2,
+             swatch=["#ffafcc", "#cdb4db", "#a0c4ff", "#ffd6a5"], pattern="wings"),
+        dict(id="gold_rush", name="Gold Rush", tag="Make it rain coins", price=300,
+             swatch=GOLD, pattern="coins"),
+        dict(id="fireworks", name="Fireworks Finale", tag="Light up the night sky", price=400,
+             swatch=["#ff6b9d", "#4cc9f0", "#ffd166", "#b388ff", "#06d6a0"], pattern="ring"),
+        dict(id="love", name="Heart Burst", tag="A big, happy pop of hearts", price=300, level=3,
+             swatch=["#ff6b9d", "#ff3d6e", "#ffb3c8", "#ffffff"], pattern="ring"),
+        dict(id="snow", name="Snowfall", tag="A quiet winter wonderland", price=450, level=7,
+             swatch=["#ffffff", "#dff4ff", "#bfe6ff"], pattern="scatter"),
+    ],
+}
+for _cat, _items in SHOP.items():
+    for _item in _items:
+        _item["cat"] = _cat
+ITEMS = {item["id"]: item for items in SHOP.values() for item in items}
+DEFAULTS = {cat: items[0]["id"] for cat, items in SHOP.items()}
+TABS = [("tiles", "Tiles"), ("bg", "Backgrounds"), ("fx", "Effects")]
+STORE_ROWS = 6
+
+
+def hsv(h, s, v, a=1.0):
+    return (*colorsys.hsv_to_rgb(h % 1.0, s, v), a)
+
+
+def vgradient(stops, rows=64):
+    """Vertical gradient texture; stops are (t, rgba) with t=0 at the top."""
+    buf = bytearray()
+    for i in range(rows):
+        t = i / (rows - 1)
+        for (t0, c0), (t1, c1) in zip(stops, stops[1:]):
+            if t <= t1:
+                k = (t - t0) / (t1 - t0)
+                buf += bytes(int(255 * (a + (b - a) * k)) for a, b in zip(c0, c1))
+                break
+    tex = Texture.create(size=(1, rows), colorfmt="rgba")
+    tex.blit_buffer(bytes(buf), colorfmt="rgba", bufferfmt="ubyte")
+    return tex
+
+
+def even_stops(hex_colors):
+    return [(i / (len(hex_colors) - 1), hx(c)) for i, c in enumerate(hex_colors)]
+
+
+def box(dx=0, dy=0, dw=0, dh=0):
+    """Tile part geometry: offsets in design units relative to the tile square."""
+    return lambda x, y, s, u: ((x + dx * u, y + dy * u), (s + dw * u, s + dh * u))
+
+
+def rounded(radius, **kw):
+    """RoundedRectangle with enough corner segments to stay smooth at any size (radius in pixels)."""
+    return RoundedRectangle(radius=[radius], segments=max(8, min(48, int(radius / 1.5))), **kw)
+
+
+def fade_in(widget, d=0.2):
+    Animation.cancel_all(widget, "opacity")
+    widget.opacity = 0
+    Animation(opacity=1, d=d, t="out_quad").start(widget)
+
+
+def fade_out(widget, then, d=0.15):
+    Animation.cancel_all(widget, "opacity")
+    anim = Animation(opacity=0, d=d, t="in_quad")
+    anim.bind(on_complete=lambda *_: then())
+    anim.start(widget)
+
+
+class Tile(Widget):
+    glow = NumericProperty(0)
+
+    def __init__(self, value, frac, skin, size, u, picture=None, **kw):
+        super().__init__(size_hint=(None, None), size=(size, size), **kw)
+        self.u = u
+        h0, h1 = skin["hue"]
+        h = h0 + (h1 - h0) * frac
+        tint = skin.get("tint", 1.0)
+        r = size * (0.12 if picture else skin.get("radius", 0.18))
+        style = "picture" if picture else skin.get("style", "gloss")
+        self.parts = []
+        add = lambda inst, geom: self.parts.append((inst, geom))  # noqa: E731
+        with self.canvas:
+            if style == "picture":
+                Color(0, 0, 0, 0.45)
+                add(rounded(r), box(0, -5))
+                Color(1, 1, 1, 1)
+                add(rounded(r, texture=picture), box())
+            elif style == "neon":
+                tex = vgradient([(t, hsv(h, s, v)) for t, s, v in skin["grad"]], rows=32)
+                Color(*hsv(h, 0.9, 1.0, 0.25))
+                add(rounded(r + 4 * u), box(-4, -4, 8, 8))
+                Color(*hsv(h, 0.8, 1.0))
+                add(rounded(r), box())
+                Color(1, 1, 1, 1)
+                add(rounded(max(r - 3 * u, 0), texture=tex), box(3, 3, -6, -6))
+            else:
+                tex = vgradient([(t, hsv(h, s, v)) for t, s, v in skin["grad"]], rows=32)
+                Color(*hsv(h, 0.75 * tint, 0.35))
+                add(rounded(r), box(0, -5))
+                Color(1, 1, 1, 1)
+                add(rounded(r, texture=tex), box())
+                if style == "bubble":
+                    Color(1, 1, 1, 0.55)
+                    add(Ellipse(), lambda x, y, s, u: ((x + 0.22 * s, y + 0.62 * s), (0.26 * s, 0.16 * s)))
+                else:
+                    Color(1, 1, 1, 0.3 if style == "metal" else 0.16)
+                    add(rounded(r * 0.7),
+                        lambda x, y, s, u: ((x + 6 * u, y + 0.7 * s), (s - 12 * u, 0.3 * s - 4 * u)))
+        with self.canvas.after:
+            self.glow_color = Color(1, 0.85, 0.3, 0)
+            self.glow_line = SmoothLine(width=2.2 * u)
+        self.radius = r
+        text = "picture" if picture else skin.get("text", "light")
+        self.anchor = (0.5, 0.5)
+        font = size * 0.42
+        if text == "picture":
+            fg, shade, self.shade_off = (1, 1, 1, 0.95), (0, 0, 0, 0.6), (1, -1)
+            self.anchor, font = (0.17, 0.83), size * 0.2
+        elif text == "dark":
+            fg, shade, self.shade_off = hsv(h, 0.75 * tint, 0.3), (1, 1, 1, 0.55), (0, -2)
+        elif text == "neon":
+            fg, shade, self.shade_off = hsv(h, 0.45, 1.0), hsv(h, 0.9, 1.0, 0.45), (0, -2)
+        else:
+            fg, shade, self.shade_off = (1, 1, 1, 1), hsv(h, 0.85 * tint, 0.42), (1, -3)
+        self.shade = Label(text=str(value), font_size=font, bold=True, color=shade)
+        self.text = Label(text=str(value), font_size=font, bold=True, color=fg)
+        self.add_widget(self.shade)
+        self.add_widget(self.text)
+        self.bind(pos=self.layout, glow=self.on_glow)
+        self.layout()
+
+    def on_glow(self, *_):
+        self.glow_color.a = self.glow
+
+    def set_hint(self, on):
+        Animation.cancel_all(self, "glow")
+        if on:
+            anim = Animation(glow=1, d=0.35) + Animation(glow=0.25, d=0.35)
+            anim.repeat = True
+            anim.start(self)
+        else:
+            self.glow = 0
+
+    def layout(self, *_):
+        x, y = self.pos
+        s, u = self.width, self.u
+        self.glow_line.rounded_rectangle = (x - 3 * u, y - 3 * u, s + 6 * u, s + 6 * u, self.radius + 3 * u)
+        for inst, geom in self.parts:
+            inst.pos, inst.size = geom(x, y, self.width, self.u)
+        cx, cy = x + s * self.anchor[0], y + s * self.anchor[1]
+        self.text.center = (cx, cy)
+        dx, dy = self.shade_off
+        self.shade.center = (cx + dx * u, cy + dy * u)
+
+
+class PuzzleGame(Widget):
+    def __init__(self, save_file, **kw):
+        super().__init__(**kw)
+        self.save_file = save_file
+        self.load_save()
+        if DEBUG:
+            self.coins = max(self.coins, DEBUG_COINS)
+        self.u, self.ox, self.oy = 1.0, 0.0, 0.0
+        self.tiles, self.particles, self.events = {}, [], []
+        self.buttons, self.modal_buttons, self.popup_buttons = [], [], []
+        self.pressed = None
+        self.fx_event = None
+        self.xp_fill = None
+        self.modal, self.store_tab, self.store_page, self.store_msg = None, "tiles", 0, ""
+        self.menu_n = self.n
+        self.popup_visible, self.daily_day = False, 1
+        self.toasts, self.toast_text = [], ""
+        self.picture_cache, self.render_job = {}, None
+        self.game_id, self.hint_busy = 0, False
+        self.coins_shown, self.counter_event = float(self.coins), None
+        self.lvl_shown, self.frac_shown = self.level, self.xp / xp_needed(self.level)
+        self.layers = [Widget() for _ in range(7)]
+        self.bg, self.tile_layer, self.fx, self.overlay, self.store, self.popup, self.toast_layer = self.layers
+        for layer in self.layers:
+            self.add_widget(layer)
+        self.reset_state()
+        self.check_daily()
+        self.bind(size=self.on_resize, pos=self.on_resize)
+        Clock.schedule_interval(self.tick, 0.25)
+        Clock.schedule_once(lambda dt: Clock.schedule_interval(self.prerender_step, 0), 1.5)
+        Window.bind(on_keyboard=self.on_keyboard)
+
+    def prerender_step(self, dt):
+        """Render picture rows within ~4 ms per frame; a Python thread would starve the UI (GIL)."""
+        end = time.perf_counter() + 0.004
+        while time.perf_counter() < end:
+            if self.render_job is None:
+                todo = [name for name in PICTURES if name not in self.picture_cache]
+                if not todo:
+                    return False
+                self.render_job = (todo[0], pictures.rows(todo[0]), [])
+            name, rows, done = self.render_job
+            row = next(rows, None)
+            if row is None:
+                self.picture_cache[name] = b"".join(done)
+                self.render_job = None
+            else:
+                done.append(row)
+
+    # ---------- coordinates ----------
+    def on_resize(self, *_):
+        self.u = min(self.width / DW, self.height / DH)
+        self.ox = self.x + (self.width - DW * self.u) / 2
+        self.oy = self.y + (self.height - DH * self.u) / 2
+        self.rebuild()
+
+    def pt(self, x, y):
+        return self.ox + x * self.u, self.oy + (DH - y) * self.u
+
+    def to_design(self, sx, sy):
+        return (sx - self.ox) / self.u, DH - (sy - self.oy) / self.u
+
+    @property
+    def cell(self):
+        return (BOARD_SIZE - 2 * PAD - (self.n - 1) * GAP) / self.n
+
+    def cell_xy(self, r, c):
+        return BOARD_X + PAD + c * (self.cell + GAP), BOARD_Y + PAD + r * (self.cell + GAP)
+
+    def cell_pos(self, r, c):
+        x, y = self.cell_xy(r, c)
+        return self.pt(x, y + self.cell)
+
+    def cell_at(self, x, y):
+        step = self.cell + GAP
+        c, r = int((x - BOARD_X - PAD) // step), int((y - BOARD_Y - PAD) // step)
+        if 0 <= r < self.n and 0 <= c < self.n:
+            cx, cy = self.cell_xy(r, c)
+            if cx <= x <= cx + self.cell and cy <= y <= cy + self.cell:
+                return r, c
+        return None
+
+    # ---------- drawing helpers ----------
+    def rrect(self, canvas, x1, y1, x2, y2, r, color, texture=None):
+        with canvas:
+            tint = Color(*color)
+            rounded(r * self.u, pos=self.pt(x1, y2), size=((x2 - x1) * self.u, (y2 - y1) * self.u),
+                    texture=texture)
+        return tint
+
+    def bordered(self, canvas, x1, y1, x2, y2, r, fill, border, width=2):
+        self.rrect(canvas, x1 - width, y1 - width, x2 + width, y2 + width, r + width, border)
+        self.rrect(canvas, x1, y1, x2, y2, r, fill)
+
+    def label(self, parent, text, x, y, size, color, bold=False, left=False):
+        lbl = Label(text=str(text), font_size=size * self.u, bold=bold, color=color, size_hint=(None, None))
+        if left:
+            lbl.texture_update()
+            lbl.size = lbl.texture_size
+            sx, sy = self.pt(x, y)
+            lbl.pos = (sx, sy - lbl.height / 2)
+        else:
+            lbl.center = self.pt(x, y)
+        parent.add_widget(lbl)
+        return lbl
+
+    def coin_icon(self, canvas, cx, cy, r):
+        sx, sy = self.pt(cx, cy)
+        with canvas:
+            for col, k in (("#e6a100", 1.0), ("#ffd166", 0.7)):
+                Color(*hx(col))
+                Ellipse(pos=(sx - r * k * self.u, sy - r * k * self.u), size=(2 * r * k * self.u,) * 2)
+
+    def coin_amount(self, layer, text, cx, cy, size):
+        """Coin icon followed by gold text, centered on (cx, cy)."""
+        lbl = Label(text=str(text), font_size=size * self.u, bold=True, color=hx("#ffd166"), size_hint=(None, None))
+        lbl.texture_update()
+        lbl.size = lbl.texture_size
+        r = size * 0.42
+        left = cx - (2 * r + 6 + lbl.width / self.u) / 2
+        self.coin_icon(layer.canvas, left + r, cy, r)
+        sx, sy = self.pt(left + 2 * r + 6, cy)
+        lbl.pos = (sx, sy - lbl.height / 2)
+        layer.add_widget(lbl)
+
+    def star(self, canvas, cx, cy, r, color):
+        sx, sy = self.pt(cx, cy)
+        verts = [sx, sy, 0, 0]
+        for k in range(11):
+            ang = math.pi / 2 + k * math.pi / 5
+            rr = (r if k % 2 == 0 else r * 0.45) * self.u
+            verts += [sx + math.cos(ang) * rr, sy + math.sin(ang) * rr, 0, 0]
+        with canvas:
+            Color(*color)
+            Mesh(vertices=verts, indices=list(range(12)), mode="triangle_fan")
+
+    # ---------- scene ----------
+    def rebuild(self):
+        for layer in self.layers:
+            layer.clear_widgets()
+            layer.canvas.clear()
+        self.particles.clear()
+        self.buttons.clear()
+        self.modal_buttons.clear()
+        self.popup_buttons.clear()
+        self.tiles.clear()
+        self.xp_fill = None
+        self.draw_background()
+        self.draw_header()
+        bw = (BOARD_SIZE - 48) / 5
+        specs = [("New", self.new_game, "primary"),
+                 ("Modes", lambda: self.open_modal("modes"), "lilac"),
+                 ("Hint", self.hint, "mint"),
+                 ("Store", lambda: self.open_modal("store"), "peach"),
+                 ("Awards", lambda: self.open_modal("awards"), "gold")]
+        for i, (text, action, color) in enumerate(specs):
+            x1 = BOARD_X + i * (bw + 12)
+            self.make_button(self.bg, x1, 620, x1 + bw, 664, text, action, hx(UI[color]), hx(UI[color + "_hi"]),
+                             size=15)
+        self.draw_slots()
+        for r in range(self.n):
+            for c in range(self.n):
+                if self.grid[r][c]:
+                    self.make_tile(self.grid[r][c], r, c)
+        if self.celebrated:
+            self.make_tile(self.n * self.n, self.n - 1, self.n - 1)
+        if self.hint_value in self.tiles:
+            self.tiles[self.hint_value].set_hint(True)
+        if self.overlay_visible:
+            self.draw_overlay()
+        if self.modal:
+            self.draw_modal()
+        if self.popup_visible:
+            self.draw_popup()
+        if self.toast_text:
+            self.draw_toast()
+        self.update_hud()
+
+    @property
+    def theme(self):
+        return ITEMS[self.equipped["bg"]]
+
+    def draw_background(self):
+        th = self.theme
+        star = hx(th["star"])
+        scale = th.get("star_scale", 1)
+        with self.bg.canvas:
+            Color(1, 1, 1, 1)
+            Rectangle(pos=self.pos, size=self.size, texture=vgradient(even_stops(th["stops"]), rows=256))
+            rnd = random.Random(7)
+            for _ in range(int(80 * self.width * self.height / (DW * DH * self.u ** 2))):
+                s = rnd.choice((0.8, 1, 1, 1.5, 2)) * self.u * scale
+                k = rnd.uniform(0.45, 1.0)
+                Color(star[0] * k, star[1] * k, star[2] * k, th.get("star_alpha", 1))
+                w, h = (2.6 * s, 1.5 * s) if th.get("petal") else (2 * s, 2 * s)
+                Ellipse(pos=(rnd.uniform(0, self.width) - w / 2, rnd.uniform(0, self.height) - h / 2), size=(w, h))
+        x1, y1, x2, y2 = BOARD_X, BOARD_Y, BOARD_X + BOARD_SIZE, BOARD_Y + BOARD_SIZE
+        self.rrect(self.bg.canvas, x1 - 3, y1 + 6, x2 + 3, y2 + 10, 22, hx(UI["shadow_soft"]))
+        self.bordered(self.bg.canvas, x1, y1, x2, y2, 20, hx(th["panel"]), hx(th["border"]))
+
+    def draw_header(self):
+        self.label(self.bg, TITLE, DW / 2 + 2, 39, 36, hx(UI["title_shadow"]), bold=True)
+        self.label(self.bg, TITLE, DW / 2, 36, 36, hx(UI["title"]), bold=True)
+        if DEBUG:
+            self.label(self.bg, "DEBUG", 12, 14, 11, hx("#ff5f5f"), bold=True, left=True)
+        self.label(self.bg, self.mode_line(), DW / 2, 66, 13, hx(UI["text"]), bold=True)
+        if self.wins == 0:
+            hint = "Tap a tile or swipe to slide" if TOUCH else "Click, swipe or use the arrow keys"
+            self.label(self.bg, hint, DW / 2, 89, 13, hx(UI["text_soft"]))
+        else:
+            self.lv_label = self.label(self.bg, "", 30, 89, 14, hx("#ffd166"), bold=True, left=True)
+            self.rrect(self.bg.canvas, 82, 84, 372, 94, 5, hx(UI["shadow_soft"]))
+            with self.bg.canvas:
+                Color(*hx(UI["accent"]))
+                self.xp_fill = rounded(5 * self.u, pos=self.pt(82, 94), size=(0, 0))
+            self.xp_label = self.label(self.bg, "", 412, 89, 12, hx(UI["text_soft"]))
+        self.stat = {}
+        th = self.theme
+        cw = (BOARD_SIZE - 36) / 4
+        for i, name in enumerate(("MOVES", "TIME", "BEST", "COINS")):
+            x1 = BOARD_X + i * (cw + 12)
+            self.bordered(self.bg.canvas, x1, 108, x1 + cw, 162, 14, hx(th["panel"]), hx(th["border"]), 1)
+            self.label(self.bg, name, x1 + cw / 2, 123, 11, hx(UI["text_muted"]), bold=True)
+            color = hx("#ffd166") if name == "COINS" else (1, 1, 1, 1)
+            self.stat[name] = self.label(self.bg, "0", x1 + cw / 2, 145, 21, color, bold=True)
+
+    def make_button(self, layer, x1, y1, x2, y2, text, action, color, hover, size=17, into=None):
+        self.rrect(layer.canvas, x1, y1 + 4, x2, y2 + 4, 16, hx(UI["shadow_soft"]))
+        tint = self.rrect(layer.canvas, x1, y1, x2, y2, 16, color)
+        label = self.label(layer, text, (x1 + x2) / 2, (y1 + y2) / 2, size, (1, 1, 1, 1), bold=True)
+        btn = {"box": (x1, y1, x2, y2), "tint": tint, "label": label,
+               "action": action, "color": color, "hover": hover}
+        (self.buttons if into is None else into).append(btn)
+        return btn
+
+    def draw_slots(self):
+        s = self.cell
+        for r in range(self.n):
+            for c in range(self.n):
+                x, y = self.cell_xy(r, c)
+                self.rrect(self.bg.canvas, x, y, x + s, y + s, s * 0.18, hx(self.theme["slot"]))
+
+    def make_tile(self, v, r, c):
+        skin = ITEMS[self.equipped["tiles"]]
+        pic = self.picture_tiles()[v - 1] if self.mode == "picture" else None
+        tile = Tile(v, (v - 1) / (self.n * self.n - 1), skin, self.cell * self.u, self.u, picture=pic,
+                    pos=self.cell_pos(r, c))
+        self.tile_layer.add_widget(tile)
+        self.tiles[v] = tile
+
+    def picture_tiles(self):
+        """One texture per tile, sliced from the current picture (cached per picture and size)."""
+        key = (self.picture, self.n)
+        if key not in self.picture_cache:
+            full = self.picture_cache.get(self.picture) or pictures.render(self.picture)
+            self.picture_cache[self.picture] = full
+            step, row = PIC_SIZE // self.n, PIC_SIZE * 4
+            slices = []
+            for i in range(self.n * self.n):
+                r, c = divmod(i, self.n)
+                buf = b"".join(full[(r * step + y) * row + c * step * 4:(r * step + y) * row + (c + 1) * step * 4]
+                               for y in range(step))
+                tex = Texture.create(size=(step, step), colorfmt="rgba")
+                tex.blit_buffer(buf, colorfmt="rgba", bufferfmt="ubyte")
+                slices.append(tex)
+            self.picture_cache[key] = slices
+        return self.picture_cache[key]
+
+    def move_tile(self, v, r, c):
+        tile = self.tiles[v]
+        Animation.cancel_all(tile, "pos")
+        Animation(pos=self.cell_pos(r, c), d=ANIM_TIME, t="out_cubic").start(tile)
+
+    # ---------- game logic ----------
+    def reset_state(self):
+        for ev in self.events:
+            ev.cancel()
+        self.events.clear()
+        if self.mode == "daily":
+            self.n = 4
+        n = self.n
+        self.grid = [[r * n + c + 1 for c in range(n)] for r in range(n)]
+        self.grid[n - 1][n - 1] = 0
+        self.blank = (n - 1, n - 1)
+        seed = int(datetime.date.today().strftime("%Y%m%d"))
+        self.shuffle(random.Random(seed) if self.mode == "daily" else random)
+        self.picture = random.choice(sorted(PICTURES)) if self.mode == "picture" else None
+        self.moves, self.elapsed, self.started, self.reward = 0, 0.0, False, 0
+        self.stars = self.stars_shown = self.level_bonus = self.hints_used = self.daily_bonus = 0
+        self.won = self.lost = self.celebrated = self.overlay_visible = self.new_best = False
+        self.game_id += 1
+        self.plan, self.plan_board, self.hint_value = [], None, None
+
+    def new_game(self):
+        if self.started and not self.won and self.streak:
+            self.streak = 0
+            self.save()
+        self.reset_state()
+        self.rebuild()
+        for r, row in enumerate(self.grid):
+            for c, v in enumerate(row):
+                if v:
+                    tile = self.tiles[v]
+                    tile.opacity = 0
+                    (Animation(opacity=0, d=(r + c) * 0.025) + Animation(opacity=1, d=0.2, t="out_quad")).start(tile)
+
+    def play_mode(self, mode):
+        self.mode = mode
+        if mode != "daily":
+            self.n = self.menu_n
+        self.modal = None
+        self.save()
+        self.new_game()
+
+    def mode_line(self):
+        name = MODES[self.mode]["name"]
+        if self.mode == "daily":
+            return f"{name}  ·  {datetime.date.today():%b %d}"
+        extra = {"timed": f"  ·  {TIME_LIMIT[self.n] // 60}:{TIME_LIMIT[self.n] % 60:02d} limit",
+                 "moves": f"  ·  {MOVE_LIMIT[self.n]} moves max"}.get(self.mode, "")
+        return f"{name}  ·  {self.n} × {self.n}{extra}"
+
+    def shuffle(self, rnd):
+        # Random walk of the blank from the solved state guarantees a solvable board.
+        prev = None
+        while True:
+            for _ in range(self.n ** 2 * 40):
+                br, bc = self.blank
+                options = [(br + dr, bc + dc) for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                           if 0 <= br + dr < self.n and 0 <= bc + dc < self.n
+                           and (br + dr, bc + dc) != prev]
+                prev = self.blank
+                self.slide(*rnd.choice(options), animate=False)
+            if not self.is_solved():
+                return
+
+    def slide(self, r, c, animate=True):
+        """Slide the tile at (r, c) plus any tiles between it and the blank. Returns tiles moved."""
+        br, bc = self.blank
+        if (r == br) == (c == bc):
+            return 0
+        dr, dc = (br > r) - (br < r), (bc > c) - (bc < c)
+        cr, cc, count = br, bc, 0
+        while (cr, cc) != (r, c):
+            pr, pc = cr - dr, cc - dc
+            v = self.grid[pr][pc]
+            self.grid[cr][cc] = v
+            if animate:
+                self.move_tile(v, cr, cc)
+            cr, cc, count = pr, pc, count + 1
+        self.grid[r][c] = 0
+        self.blank = (r, c)
+        return count
+
+    def is_solved(self):
+        flat = [v for row in self.grid for v in row]
+        return flat == list(range(1, self.n * self.n)) + [0]
+
+    def flat(self):
+        return tuple(v for row in self.grid for v in row)
+
+    def try_move(self, r, c):
+        if self.won or self.lost or not (0 <= r < self.n and 0 <= c < self.n):
+            return
+        moved = self.slide(r, c)
+        if not moved:
+            return
+        self.track_plan(r, c, moved)
+        self.started = True
+        self.moves += moved
+        if self.is_solved():
+            self.win()
+        elif self.mode == "moves" and self.moves >= MOVE_LIMIT[self.n]:
+            self.lose("Out of moves!")
+        self.update_hud()
+
+    def win(self):
+        self.won = True
+        self.win_word = random.choice(WIN_WORDS)
+        today = datetime.date.today().isoformat()
+        if self.mode == "daily":
+            if self.daily_done != today:
+                self.daily_done, self.daily_moves = today, self.moves
+                self.daily_count += 1
+                self.daily_bonus = DAILY_CHALLENGE_BONUS
+            self.daily_moves = min(self.daily_moves, self.moves)
+        else:
+            key = str(self.n)
+            self.new_best = key not in self.best or self.moves < self.best[key]
+            if self.new_best:
+                self.best[key] = self.moves
+        three, two = STAR_MOVES[self.n]
+        self.stars = 3 if self.moves <= three else 2 if self.moves <= two else 1
+        self.streak += 1
+        self.wins += 1
+        mult = STAR_MULT[self.stars] * (1 + self.streak_bonus()) * MODE_MULT.get(self.mode, 1)
+        self.reward = (round(REWARD[self.n] * mult) + (NEW_BEST_BONUS if self.new_best else 0)
+                       + self.daily_bonus)
+        self.xp += 10 * self.n * self.stars
+        while self.xp >= xp_needed(self.level):
+            self.xp -= xp_needed(self.level)
+            self.level += 1
+            self.level_bonus += 25 * self.level
+        self.coins += self.reward + self.level_bonus
+        self.check_achievements()
+        self.save()
+        self.events.append(Clock.schedule_once(self.celebrate, ANIM_TIME + 0.06))
+
+    def lose(self, msg):
+        self.lost, self.fail_msg = True, msg
+        self.streak = 0
+        self.save()
+        self.events.append(Clock.schedule_once(self.show_overlay, 0.4))
+
+    def check_achievements(self):
+        for a in ACHIEVEMENTS:
+            if a["id"] not in self.unlocked and a["test"](self):
+                self.unlocked.add(a["id"])
+                self.coins += a["reward"]
+                self.toast(f"Achievement: {a['name']}  +{a['reward']} coins")
+
+    # ---------- hints ----------
+    def hint(self):
+        if self.won or self.lost or self.hint_busy:
+            return
+        if self.coins < HINT_COST:
+            self.toast(f"A hint costs {HINT_COST} coins")
+            return
+        board = self.flat()
+        if self.plan and self.plan_board == board:
+            self.show_hint()
+            return
+        self.hint_busy = True
+        gid, n = self.game_id, self.n
+
+        def work():
+            plan = solver.solve(board, n)
+            Clock.schedule_once(lambda dt: self.hint_ready(gid, board, plan))
+        threading.Thread(target=work, daemon=True).start()
+
+    def hint_ready(self, gid, board, plan):
+        self.hint_busy = False
+        if gid != self.game_id or board != self.flat() or self.won or self.lost:
+            return
+        self.plan, self.plan_board = plan, board
+        self.show_hint()
+
+    def show_hint(self):
+        if not self.plan:
+            self.toast("No hint available")
+            return
+        r, c = divmod(self.plan[0], self.n)
+        value = self.grid[r][c]
+        if value == self.hint_value:
+            return
+        if self.coins < HINT_COST:  # coins may have been spent while the solver was running
+            self.toast(f"A hint costs {HINT_COST} coins")
+            return
+        self.coins -= HINT_COST
+        self.hints_used += 1
+        self.hint_value = value
+        self.tiles[value].set_hint(True)
+        self.save()
+        self.update_hud()
+
+    def track_plan(self, r, c, moved):
+        """Advance the cached hint plan if the player followed it, otherwise drop it."""
+        if self.hint_value in self.tiles:
+            self.tiles[self.hint_value].set_hint(False)
+        self.hint_value = None
+        if self.plan and moved == 1 and self.plan[0] == r * self.n + c:
+            self.plan.pop(0)
+            self.plan_board = self.flat()
+        else:
+            self.plan, self.plan_board = [], None
+
+    def move_dir(self, name):
+        br, bc = self.blank
+        dr, dc = DIRS[name]
+        self.try_move(br + dr, bc + dc)
+
+    def tick(self, dt):
+        if self.started and not (self.won or self.lost or self.modal or self.popup_visible):
+            self.elapsed += dt
+            if self.mode == "timed" and self.elapsed >= TIME_LIMIT[self.n]:
+                self.elapsed = TIME_LIMIT[self.n]
+                self.lose("Time's up!")
+            self.update_hud()
+
+    def streak_bonus(self):
+        return min(STREAK_CAP, STREAK_STEP * (self.streak - 1))
+
+    def update_hud(self):
+        t = int(self.elapsed)
+        if self.mode == "timed":
+            t = max(0, math.ceil(TIME_LIMIT[self.n] - self.elapsed))
+            self.stat["TIME"].color = hx("#ff6b6b") if t <= 10 else (1, 1, 1, 1)
+        self.stat["TIME"].text = f"{t // 60}:{t % 60:02d}"
+        moves = f"{self.moves}/{MOVE_LIMIT[self.n]}" if self.mode == "moves" else str(self.moves)
+        self.stat["MOVES"].text = moves
+        self.stat["MOVES"].font_size = (21 if len(moves) <= 5 else 15) * self.u
+        if self.mode == "daily":
+            best = self.daily_moves if self.daily_done == datetime.date.today().isoformat() else None
+        else:
+            best = self.best.get(str(self.n))
+        self.stat["BEST"].text = str(best) if best else "—"
+        if self.xp_fill:
+            self.xp_label.text = f"{self.xp}/{xp_needed(self.level)} XP"
+        self.draw_counters()
+        target = self.xp / xp_needed(self.level)
+        if (self.coins_shown, self.lvl_shown, self.frac_shown) != (self.coins, self.level, target):
+            if not self.counter_event:
+                self.counter_event = Clock.schedule_interval(self.step_counters, 0)
+
+    def draw_counters(self):
+        self.stat["COINS"].text = str(round(self.coins_shown))
+        if self.xp_fill:
+            w = max(10, 290 * self.frac_shown) if self.frac_shown > 0 else 0
+            self.xp_fill.size = (w * self.u, 10 * self.u)
+            self.lv_label.text = f"LV {self.lvl_shown}"
+            self.lv_label.texture_update()
+            self.lv_label.size = self.lv_label.texture_size
+
+    def step_counters(self, dt):
+        """Ease the coin counter and XP bar toward their real values (wrapping the bar on level-up)."""
+        k = min(1.0, dt * 9)
+        diff = self.coins - self.coins_shown
+        self.coins_shown = float(self.coins) if abs(diff) < 1 else self.coins_shown + diff * k
+        target = self.xp / xp_needed(self.level)
+        if self.lvl_shown < self.level:
+            self.frac_shown += (1 - self.frac_shown) * k + 0.01
+            if self.frac_shown >= 1:
+                self.lvl_shown, self.frac_shown = self.lvl_shown + 1, 0.0
+        else:
+            self.lvl_shown = self.level
+            d = target - self.frac_shown
+            self.frac_shown = target if abs(d) < 0.003 else self.frac_shown + d * k
+        self.draw_counters()
+        if (self.coins_shown, self.lvl_shown, self.frac_shown) == (self.coins, self.level, target):
+            self.counter_event = None
+            return False
+
+    # ---------- win effects ----------
+    def celebrate(self, *_):
+        self.celebrated = True
+        self.make_tile(self.n * self.n, self.n - 1, self.n - 1)
+        fade_in(self.tiles[self.n * self.n], 0.35)
+        effects = {"confetti": self.effect_confetti, "gold_rush": self.effect_gold_rush,
+                   "fireworks": self.effect_fireworks, "love": self.effect_love, "snow": self.effect_snow,
+                   "butterflies": self.effect_butterflies}
+        effects[self.equipped["fx"]]()
+        self.events.append(Clock.schedule_once(self.show_overlay, 0.9))
+
+    def show_overlay(self, *_):
+        self.overlay_visible = True
+        self.redraw_overlay()
+        fade_in(self.overlay, 0.25)
+        for i in range(self.stars if self.won else 0):
+            self.events.append(Clock.schedule_once(self.reveal_star, 0.3 + 0.3 * i))
+
+    def reveal_star(self, *_):
+        self.stars_shown += 1
+        self.redraw_overlay()
+
+    def redraw_overlay(self):
+        self.overlay.clear_widgets()
+        self.overlay.canvas.clear()
+        if self.overlay_visible:
+            self.draw_overlay()
+
+    def draw_overlay(self):
+        cx, cy = BOARD_X + BOARD_SIZE / 2, BOARD_Y + BOARD_SIZE / 2
+        cv, layer = self.overlay.canvas, self.overlay
+        if self.lost:
+            self.rrect(cv, cx - 150, cy - 64, cx + 150, cy + 76, 24, hx(UI["shadow"]))
+            self.bordered(cv, cx - 150, cy - 70, cx + 150, cy + 70, 24, hx(UI["lost"]), hx(UI["lost_border"]))
+            self.label(layer, self.fail_msg, cx, cy - 28, 36, (1, 1, 1, 1), bold=True)
+            self.label(layer, "So close! Take a breath, you've got this.", cx, cy + 10, 14, hx(UI["text"]))
+            self.label(layer, "Tap to try again", cx, cy + 44, 16, hx("#ffd166"), bold=True)
+            return
+        self.rrect(cv, cx - 160, cy - 118, cx + 160, cy + 130, 24, hx(UI["shadow"]))
+        self.bordered(cv, cx - 160, cy - 124, cx + 160, cy + 124, 24, hx(UI["overlay"]), hx(UI["accent"]))
+        for i in range(3):
+            big = i == 1
+            sx, sy, r = cx + (i - 1) * 58, cy - 86 - (6 if big else 0), 26 if big else 21
+            lit = i < self.stars_shown
+            self.star(cv, sx, sy + 2, r + 3, hx("#e6a100" if lit else UI["star_shadow"]))
+            self.star(cv, sx, sy, r, hx("#ffd166" if lit else UI["star_off"]))
+        self.label(layer, self.win_word, cx, cy - 30, 40, (1, 1, 1, 1), bold=True)
+        t = int(self.elapsed)
+        moves = f"{self.moves} move{'s' if self.moves != 1 else ''}"
+        self.label(layer, f"{moves}  ·  {t // 60}:{t % 60:02d}", cx, cy + 4, 18, hx(UI["text"]))
+        self.coin_amount(layer, f"+{self.reward}", cx, cy + 36, 22)
+        details = [f"{self.stars} star{'s' if self.stars != 1 else ''} x{STAR_MULT[self.stars]:g}"]
+        if self.streak > 1:
+            details.append(f"Streak +{round(self.streak_bonus() * 100)}%")
+        if self.mode in MODE_MULT:
+            details.append(f"{MODES[self.mode]['name']} x{MODE_MULT[self.mode]:g}")
+        if self.new_best:
+            details.append(f"Best +{NEW_BEST_BONUS}")
+        if self.daily_bonus:
+            details.append(f"Daily +{self.daily_bonus}")
+        self.label(layer, " · ".join(details), cx, cy + 64, 12, hx(UI["text_soft"]))
+        if self.level_bonus:
+            msg, col = f"LEVEL UP!  Level {self.level}  +{self.level_bonus}", hx("#ffd166")
+        elif self.stars < 3:
+            msg, col = f"3 stars: solve in {STAR_MOVES[self.n][0]} moves or less", hx(UI["text_muted"])
+        else:
+            msg, col = "Flawless. Tap for another one", hx("#7fe0c0")
+        self.label(layer, msg, cx, cy + 98, 16, col, bold=True)
+
+    def spawn(self, shape, color, x, y, vx, vy, w, h=0.0, gravity=0.35, drag=0.99, va=0.0, life=None, a=None):
+        with self.fx.canvas:
+            tint = Color(*color)
+            g = Quad(points=[0] * 8) if shape == "quad" else Ellipse(size=(0, 0))
+        self.particles.append(dict(shape=shape, tint=tint, g=g, x=x, y=y, vx=vx, vy=vy, w=w, h=h,
+                                   gravity=gravity, drag=drag, va=va, life=life, age=0.0,
+                                   a=random.uniform(0, math.pi) if a is None else a))
+        if not self.fx_event:
+            self.fx_event = Clock.schedule_interval(self.step_particles, 0)
+
+    def effect_butterflies(self):
+        u = self.u
+        colors = ITEMS["butterflies"]["swatch"]
+        for _ in range(30):
+            x = random.uniform(self.x + 30 * u, self.right - 30 * u)
+            y = self.oy + random.uniform(-120, 140) * u
+            vx, vy = random.uniform(-1.2, 1.2) * u, random.uniform(2.0, 4.0) * u
+            w, a, va = random.uniform(7, 11) * u, random.uniform(0, math.pi), random.uniform(0.22, 0.35)
+            col = hx(random.choice(colors))
+            for side in (-1, 1):
+                self.spawn("wing", col, x, y, vx, vy, w, side, gravity=-0.03, drag=1.0, va=va, a=a, life=4.5)
+
+    def effect_confetti(self):
+        u = self.u
+        for i in range(180):
+            left = i % 2 == 0
+            self.spawn("quad", hx(random.choice(CONFETTI)), self.x if left else self.right, self.oy,
+                       random.uniform(2, 9) * u * (1 if left else -1), random.uniform(11, 20) * u,
+                       random.uniform(4, 7) * u, random.uniform(2, 4) * u, va=random.uniform(-0.3, 0.3))
+
+    def effect_gold_rush(self):
+        u = self.u
+        for _ in range(140):
+            self.spawn("coin", hx(random.choice(GOLD)), random.uniform(self.x, self.right),
+                       self.top + random.uniform(10, 520) * u, random.uniform(-0.8, 0.8) * u,
+                       -random.uniform(2, 5) * u, random.uniform(6, 10) * u,
+                       gravity=0.12, va=random.uniform(0.08, 0.25))
+
+    def effect_fireworks(self):
+        for i in range(6):
+            self.events.append(Clock.schedule_once(lambda dt: self.firework_burst(), i * 0.3))
+
+    def firework_burst(self):
+        u = self.u
+        x, y = self.pt(random.uniform(90, 390), random.uniform(130, 420))
+        hue = random.random()
+        for k in range(72):
+            ang = 2 * math.pi * k / 72 + random.uniform(-0.05, 0.05)
+            sp = random.uniform(2.5, 7.5) * u
+            self.spawn("dot", hsv(hue + random.uniform(-0.06, 0.06), random.uniform(0.3, 0.8), 1.0), x, y,
+                       math.cos(ang) * sp, math.sin(ang) * sp, random.uniform(2.5, 4.5) * u,
+                       gravity=0.06, drag=0.95, life=random.uniform(0.9, 1.4))
+
+    def effect_love(self):
+        u = self.u
+        x, y = self.pt(DW / 2, BOARD_Y + BOARD_SIZE / 2)
+        colors = ITEMS["love"]["swatch"]
+        for k in range(72):
+            t = 2 * math.pi * k / 72
+            hx_, hy_ = 16 * math.sin(t) ** 3, 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
+            self.spawn("dot", hx("#ff3d6e"), x, y, hx_ * 0.45 * u, hy_ * 0.45 * u, 4 * u,
+                       gravity=0, drag=0.95, life=1.8)
+        for _ in range(110):
+            ang, sp = random.uniform(0, 2 * math.pi), random.uniform(3, 11) * u
+            self.spawn("dot", hx(random.choice(colors)), x, y, math.cos(ang) * sp, math.sin(ang) * sp + 3 * u,
+                       random.uniform(2.5, 5) * u, gravity=0.12, drag=0.96, life=random.uniform(1.2, 2.0))
+
+    def effect_snow(self):
+        u = self.u
+        for _ in range(170):
+            self.spawn("dot", (1, 1, 1, random.uniform(0.6, 1.0)), random.uniform(self.x, self.right),
+                       self.top + random.uniform(0, 500) * u, random.uniform(-0.7, 0.7) * u,
+                       -random.uniform(2, 4) * u, random.uniform(1.5, 4) * u, gravity=0, drag=1.0)
+
+    def step_particles(self, dt):
+        f = min(dt * 60, 3)
+        u = self.u
+        alive = []
+        for p in self.particles:
+            drag = p["drag"] ** f
+            p["vx"] *= drag
+            p["vy"] = p["vy"] * drag - p["gravity"] * u * f
+            p["x"] += p["vx"] * f
+            p["y"] += p["vy"] * f
+            p["a"] += p["va"] * f
+            p["age"] += dt
+            if p["y"] < self.y - 40 * u or (p["life"] and p["age"] > p["life"]):
+                p["tint"].a = 0
+                continue
+            x, y, w = p["x"], p["y"], p["w"]
+            if p["shape"] == "quad":
+                ca, sa = math.cos(p["a"]), math.sin(p["a"])
+                h = p["h"] * abs(math.sin(p["a"] * 2)) + u
+                pts = []
+                for dx, dy in ((-w, -h), (w, -h), (w, h), (-w, h)):
+                    pts += [x + dx * ca - dy * sa, y + dx * sa + dy * ca]
+                p["g"].points = pts
+            elif p["shape"] == "coin":
+                cw = w * abs(math.cos(p["a"])) + u
+                p["g"].pos, p["g"].size = (x - cw, y - w), (2 * cw, 2 * w)
+            elif p["shape"] == "wing":
+                # h holds the side (-1 left, 1 right); wings hinge at the body and flap via the angle
+                cw = w * abs(math.cos(p["a"])) + u
+                p["g"].pos, p["g"].size = (x - 2 * cw if p["h"] < 0 else x, y - 0.8 * w), (2 * cw, 1.6 * w)
+            else:
+                p["g"].pos, p["g"].size = (x - w, y - w), (2 * w, 2 * w)
+                if p["life"]:
+                    p["tint"].a = 1 - p["age"] / p["life"]
+            alive.append(p)
+        self.particles = alive
+        if not alive:
+            self.fx.canvas.clear()
+            self.fx_event = None
+            return False
+
+    # ---------- toasts ----------
+    def toast(self, text):
+        self.toasts.append(text)
+        if not self.toast_text:
+            self.next_toast()
+
+    def next_toast(self, *_):
+        self.toast_text = self.toasts.pop(0) if self.toasts else ""
+        self.redraw_toast()
+        if self.toast_text:
+            fade_in(self.toast_layer)
+            Clock.schedule_once(lambda dt: fade_out(self.toast_layer, lambda: None, 0.25), 2.1)
+            Clock.schedule_once(self.next_toast, 2.4)
+
+    def redraw_toast(self):
+        self.toast_layer.clear_widgets()
+        self.toast_layer.canvas.clear()
+        if self.toast_text:
+            self.draw_toast()
+
+    def draw_toast(self):
+        cv = self.toast_layer.canvas
+        self.rrect(cv, 40, 12, 440, 54, 21, hx(UI["shadow"]))
+        self.bordered(cv, 40, 8, 440, 50, 21, hx(UI["card"]), hx("#ffd166"))
+        self.label(self.toast_layer, self.toast_text, DW / 2, 29, 15, (1, 1, 1, 1), bold=True)
+
+    # ---------- modals: store, game modes, achievements ----------
+    def open_modal(self, kind):
+        self.modal, self.store_msg, self.menu_n = kind, "", self.n
+        self.redraw_modal()
+        fade_in(self.store, 0.18)
+
+    def close_modal(self):
+        self.modal = None
+        self.modal_buttons.clear()
+        fade_out(self.store, self.redraw_modal, 0.12)
+
+    def redraw_modal(self):
+        self.store.clear_widgets()
+        self.store.canvas.clear()
+        self.modal_buttons.clear()
+        if self.modal:
+            self.draw_modal()
+
+    def draw_modal(self):
+        layer, cv = self.store, self.store.canvas
+        with cv:
+            Color(0.06, 0.02, 0.08, 0.78)
+            Rectangle(pos=self.pos, size=self.size)
+        self.rrect(cv, 20, 26, 460, 684, 26, hx(UI["shadow"]))
+        self.bordered(cv, 20, 20, 460, 678, 26, hx(UI["panel"]), hx(UI["accent"]))
+        title = {"store": "STORE", "modes": "GAME MODE", "awards": "ACHIEVEMENTS"}[self.modal]
+        self.label(layer, title, DW / 2, 56, 30, (1, 1, 1, 1), bold=True)
+        {"store": self.draw_store, "modes": self.draw_modes, "awards": self.draw_awards}[self.modal]()
+        self.make_button(layer, 170, 630, 310, 664, "Close", self.close_modal, hx(UI["lilac"]), hx(UI["lilac_hi"]),
+                         size=16, into=self.modal_buttons)
+
+    @staticmethod
+    def toggle_colors(on):
+        return (hx(UI["primary"]), hx(UI["primary_hi"])) if on else (hx(UI["tab"]), hx(UI["tab_hi"]))
+
+    def set_tab(self, tab):
+        self.store_tab, self.store_page, self.store_msg = tab, 0, ""
+        self.redraw_modal()
+
+    def set_page(self, delta):
+        self.store_page, self.store_msg = self.store_page + delta, ""
+        self.redraw_modal()
+
+    def set_menu_size(self, n):
+        self.menu_n = n
+        self.redraw_modal()
+
+    def buy(self, item):
+        if self.level < item.get("level", 0) or item["id"] in self.owned:
+            return
+        if self.coins < item["price"]:
+            self.store_msg = f"You need {item['price'] - self.coins} more coins for {item['name']}"
+            self.redraw_modal()
+            return
+        self.coins -= item["price"]
+        self.owned.add(item["id"])
+        self.check_achievements()
+        self.equip(item)
+        self.store_msg = f"Unlocked {item['name']}!"
+        self.redraw_modal()
+
+    def equip(self, item):
+        self.equipped[item["cat"]] = item["id"]
+        self.store_msg = f"{item['name']} equipped"
+        self.save()
+        self.rebuild()
+
+    def locked_msg(self, item):
+        self.store_msg = f"Reach level {item['level']} to unlock {item['name']}"
+        self.redraw_modal()
+
+    def draw_store(self):
+        layer = self.store
+        self.coin_amount(layer, self.coins, DW / 2, 92, 20)
+        tw = (400 - 16) / 3
+        for i, (cat, title) in enumerate(TABS):
+            x1 = 40 + i * (tw + 8)
+            self.make_button(layer, x1, 116, x1 + tw, 152, title, lambda c=cat: self.set_tab(c),
+                             *self.toggle_colors(cat == self.store_tab), size=15, into=self.modal_buttons)
+        items = SHOP[self.store_tab]
+        pages = (len(items) + STORE_ROWS - 1) // STORE_ROWS
+        page = self.store_page = max(0, min(self.store_page, pages - 1))
+        for i, item in enumerate(items[page * STORE_ROWS:(page + 1) * STORE_ROWS]):
+            self.draw_store_row(item, 168 + i * 72)
+        if self.store_msg:
+            self.label(layer, self.store_msg, DW / 2, 612, 14, hx("#ffd166"), bold=True)
+        if pages > 1:
+            self.label(layer, f"{page + 1}/{pages}", 140, 647, 13, hx(UI["text_soft"]), bold=True)
+            if page > 0:
+                self.make_button(layer, 40, 630, 110, 664, "<", lambda: self.set_page(-1),
+                                 *self.toggle_colors(False), size=18, into=self.modal_buttons)
+            if page < pages - 1:
+                self.make_button(layer, 370, 630, 440, 664, ">", lambda: self.set_page(1),
+                                 *self.toggle_colors(True), size=18, into=self.modal_buttons)
+
+    def draw_modes(self):
+        layer, cv = self.store, self.store.canvas
+        today = datetime.date.today().isoformat()
+        icons = {"classic": UI["primary"], "daily": UI["gold"], "picture": UI["mint"], "timed": UI["peach"],
+                 "moves": UI["lilac"]}
+        for i, (mid, m) in enumerate(MODES.items()):
+            y = 86 + i * 72
+            current = mid == self.mode
+            self.bordered(cv, 40, y, 440, y + 64, 16, hx(UI["card"]),
+                          hx("#ffd166" if current else UI["card_border"]), 2 if current else 1)
+            self.rrect(cv, 54, y + 14, 90, y + 50, 18, hx(icons[mid]))
+            self.label(layer, m["name"][0], 72, y + 32, 18, (1, 1, 1, 1), bold=True)
+            tag = m["tag"]
+            if mid == "daily" and self.daily_done == today:
+                tag = f"Done today in {self.daily_moves} moves. Beat it!"
+            self.label(layer, m["name"], 104, y + 22, 17, (1, 1, 1, 1), bold=True, left=True)
+            self.label(layer, tag, 104, y + 44, 12, hx(UI["text_soft"]), left=True)
+            self.make_button(layer, 352, y + 14, 430, y + 50, "Play", lambda k=mid: self.play_mode(k),
+                             *self.toggle_colors(True), size=15, into=self.modal_buttons)
+        self.label(layer, "BOARD SIZE", DW / 2, 470, 12, hx(UI["text_muted"]), bold=True)
+        bw = (400 - 24) / 4
+        for i, n in enumerate(SIZES):
+            x1 = 40 + i * (bw + 8)
+            self.make_button(layer, x1, 486, x1 + bw, 524, f"{n} × {n}", lambda k=n: self.set_menu_size(k),
+                             *self.toggle_colors(n == self.menu_n), size=15, into=self.modal_buttons)
+        self.label(layer, "The Daily Puzzle is always 4 × 4", DW / 2, 550, 12, hx(UI["text_muted"]))
+
+    def draw_awards(self):
+        layer, cv = self.store, self.store.canvas
+        self.label(layer, f"{len(self.unlocked)} / {len(ACHIEVEMENTS)} unlocked", DW / 2, 92, 15,
+                   hx("#ffd166"), bold=True)
+        cw = (400 - 10) / 2
+        for i, a in enumerate(ACHIEVEMENTS):
+            x1, y1 = 40 + (i % 2) * (cw + 10), 116 + (i // 2) * 60
+            got = a["id"] in self.unlocked
+            self.bordered(cv, x1, y1, x1 + cw, y1 + 52, 12, hx(UI["card_won"] if got else UI["panel"]),
+                          hx("#ffd166" if got else UI["card_border"]), 1.5 if got else 1)
+            self.star(cv, x1 + 20, y1 + 26, 12, hx("#ffd166" if got else UI["star_off"]))
+            self.label(layer, a["name"], x1 + 38, y1 + 17, 13, (1, 1, 1, 1) if got else hx(UI["locked_text"]),
+                       bold=True, left=True)
+            self.label(layer, a["desc"], x1 + 38, y1 + 36, 11, hx(UI["text_soft"]), left=True)
+            self.label(layer, f"+{a['reward']}", x1 + cw - 22, y1 + 17, 11, hx("#ffd166"), bold=True)
+
+    def draw_store_row(self, item, y):
+        layer, cv = self.store, self.store.canvas
+        equipped = self.equipped[item["cat"]] == item["id"]
+        self.bordered(cv, 40, y, 440, y + 64, 16, hx(UI["card"]),
+                      hx("#ffd166" if equipped else UI["card_border"]), 2 if equipped else 1)
+        self.draw_preview(item, 50, y + 6, 52)
+        self.label(layer, item["name"], 116, y + 22, 17, (1, 1, 1, 1), bold=True, left=True)
+        self.label(layer, item["tag"], 116, y + 44, 12, hx(UI["text_soft"]), left=True)
+        x1, y1, x2, y2 = 342, y + 14, 430, y + 50
+        if equipped:
+            self.label(layer, "Equipped", (x1 + x2) / 2, y + 32, 14, hx("#7fe0c0"), bold=True)
+        elif item["id"] in self.owned:
+            self.make_button(layer, x1, y1, x2, y2, "Equip", lambda i=item: self.equip(i),
+                             hx(UI["mint"]), hx(UI["mint_hi"]), size=15, into=self.modal_buttons)
+        elif self.level < item.get("level", 0):
+            self.make_button(layer, x1, y1, x2, y2, f"Lv {item['level']}", lambda i=item: self.locked_msg(i),
+                             hx(UI["disabled"]), hx(UI["disabled_hi"]), size=15, into=self.modal_buttons)
+        else:
+            afford = self.coins >= item["price"]
+            colors = self.toggle_colors(True) if afford else (hx(UI["disabled"]), hx(UI["disabled_hi"]))
+            self.make_button(layer, x1, y1, x2, y2, "", lambda i=item: self.buy(i), *colors,
+                             into=self.modal_buttons)
+            self.coin_amount(layer, item["price"], (x1 + x2) / 2, (y1 + y2) / 2, 15)
+
+    def draw_preview(self, item, x, y, s):
+        layer, cv, u = self.store, self.store.canvas, self.u
+        if item["cat"] == "tiles":
+            layer.add_widget(Tile(7, 0.45, item, s * u, u, pos=self.pt(x, y + s)))
+            return
+        rnd = random.Random(item["id"])
+        if item["cat"] == "bg":
+            self.rrect(cv, x - 1, y - 1, x + s + 1, y + s + 1, 13, hx(item["border"]))
+            self.rrect(cv, x, y, x + s, y + s, 12, (1, 1, 1, 1), texture=vgradient(even_stops(item["stops"]), 16))
+            with cv:
+                Color(*hx(item["star"])[:3], item.get("star_alpha", 1))
+                for _ in range(8):
+                    r = rnd.uniform(0.8, 1.6) * item.get("star_scale", 1) * u
+                    sx, sy = self.pt(x + rnd.uniform(8, s - 8), y + rnd.uniform(8, s - 8))
+                    Ellipse(pos=(sx - r, sy - r), size=(2 * r * (1.7 if item.get("petal") else 1), 2 * r))
+            return
+        self.rrect(cv, x, y, x + s, y + s, 12, hx(UI["preview"]))
+        cx, cy = self.pt(x + s / 2, y + s / 2)
+        with cv:
+            if item["pattern"] == "wings":
+                for k, (px, py, w) in enumerate(((-10, 9, 7), (11, 4, 6), (-2, -12, 8))):
+                    Color(*hx(item["swatch"][k % len(item["swatch"])]))
+                    bx, by, w = cx + px * u, cy + py * u, w * u
+                    Ellipse(pos=(bx - 1.6 * w, by - 0.8 * w), size=(1.6 * w, 1.6 * w))
+                    Ellipse(pos=(bx, by - 0.8 * w), size=(1.6 * w, 1.6 * w))
+            elif item["pattern"] == "ring":
+                for k in range(14):
+                    ang = 2 * math.pi * k / 14
+                    Color(*hx(item["swatch"][k % len(item["swatch"])]))
+                    rr = (16 if k % 2 else 11) * u
+                    Ellipse(pos=(cx + math.cos(ang) * rr - 2 * u, cy + math.sin(ang) * rr - 2 * u), size=(4 * u, 4 * u))
+            elif item["pattern"] == "coins":
+                for k, (px, py) in enumerate(((-12, 8), (10, 12), (0, -4), (-14, -14), (13, -12))):
+                    w = (5 + 3 * (k % 2)) * u
+                    Color(*hx(item["swatch"][k % len(item["swatch"])]))
+                    Ellipse(pos=(cx + px * u - w, cy + py * u - 7 * u), size=(2 * w, 14 * u))
+            else:
+                for k in range(10):
+                    Color(*hx(item["swatch"][k % len(item["swatch"])]))
+                    a = rnd.uniform(0, math.pi)
+                    px, py = cx + rnd.uniform(-18, 18) * u, cy + rnd.uniform(-18, 18) * u
+                    ca, sa = math.cos(a) * 4 * u, math.sin(a) * 4 * u
+                    Quad(points=[px - ca + sa / 2, py - sa - ca / 2, px + ca + sa / 2, py + sa - ca / 2,
+                                 px + ca - sa / 2, py + sa + ca / 2, px - ca - sa / 2, py - sa + ca / 2])
+
+    # ---------- input ----------
+    def button_at(self, x, y):
+        active = (self.popup_buttons if self.popup_visible
+                  else self.modal_buttons if self.modal else self.buttons)
+        for b in active:
+            x1, y1, x2, y2 = b["box"]
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return b
+        return None
+
+    def set_pressed(self, btn):
+        if self.pressed:
+            self.pressed["tint"].rgba = self.pressed["color"]
+        if btn:
+            btn["tint"].rgba = btn["hover"]
+        self.pressed = btn
+
+    def on_touch_down(self, touch):
+        self.set_pressed(self.button_at(*self.to_design(*touch.pos)))
+        return True
+
+    def on_touch_up(self, touch):
+        pressed = self.pressed
+        self.set_pressed(None)
+        if self.popup_visible or self.modal:
+            btn = self.button_at(*self.to_design(*touch.pos))
+            if btn and btn is pressed:
+                btn["action"]()
+            return True
+        dx, dy = touch.x - touch.ox, touch.y - touch.oy
+        if max(abs(dx), abs(dy)) > 30 * self.u:
+            if abs(dx) > abs(dy):
+                self.move_dir("right" if dx > 0 else "left")
+            else:
+                self.move_dir("up" if dy > 0 else "down")
+            return True
+        x, y = self.to_design(*touch.pos)
+        btn = self.button_at(x, y)
+        if btn and btn is pressed:
+            btn["action"]()
+        elif self.overlay_visible and BOARD_Y <= y <= BOARD_Y + BOARD_SIZE:
+            self.new_game()
+        elif (cell := self.cell_at(x, y)):
+            self.try_move(*cell)
+        return True
+
+    def on_keyboard(self, window, key, scancode, codepoint, modifiers):
+        if self.popup_visible:
+            if key == 27:
+                self.claim_daily()
+            return True
+        if self.modal:
+            if key == 27:  # Esc / Android back closes the modal instead of quitting
+                self.close_modal()
+            return True
+        k = ARROW_KEYS.get(key) or (codepoint or "").lower()
+        if k in DIRS:
+            self.move_dir(k)
+        elif k in ("n", "r"):
+            self.new_game()
+        elif k == "h":
+            self.hint()
+        elif k in ("3", "4", "5", "6"):
+            self.menu_n = int(k)
+            self.play_mode("classic" if self.mode == "daily" else self.mode)
+        else:
+            return False
+        return True
+
+    # ---------- daily reward ----------
+    def check_daily(self):
+        today = datetime.date.today()
+        if self.last_claim == today.isoformat():
+            return
+        yesterday = (today - datetime.timedelta(days=1)).isoformat()
+        self.daily_day = self.daily_streak + 1 if self.last_claim == yesterday else 1
+        self.popup_visible = True
+        fade_in(self.popup, 0.3)
+
+    def claim_daily(self):
+        self.coins += DAILY[(self.daily_day - 1) % len(DAILY)]
+        self.daily_streak = self.daily_day
+        self.last_claim = datetime.date.today().isoformat()
+        self.popup_visible = False
+        self.popup_buttons.clear()
+        self.save()
+        fade_out(self.popup, self.redraw_popup)
+        self.update_hud()
+        u = self.u
+        x, y = self.pt(DW / 2, 450)
+        for _ in range(50):
+            self.spawn("coin", hx(random.choice(GOLD)), x, y, random.uniform(-5, 5) * u,
+                       random.uniform(8, 16) * u, random.uniform(6, 9) * u, va=random.uniform(0.1, 0.3))
+
+    def redraw_popup(self):
+        self.popup.clear_widgets()
+        self.popup.canvas.clear()
+        self.popup_buttons.clear()
+        if self.popup_visible:
+            self.draw_popup()
+
+    def draw_popup(self):
+        layer, cv = self.popup, self.popup.canvas
+        with cv:
+            Color(0.06, 0.02, 0.08, 0.78)
+            Rectangle(pos=self.pos, size=self.size)
+        self.rrect(cv, 40, 176, 440, 516, 26, hx(UI["shadow"]))
+        self.bordered(cv, 40, 170, 440, 510, 26, hx(UI["panel"]), hx(UI["accent"]))
+        self.label(layer, "DAILY TREAT", DW / 2, 206, 28, (1, 1, 1, 1), bold=True)
+        affirmation = AFFIRMATIONS[datetime.date.today().toordinal() % len(AFFIRMATIONS)]
+        self.label(layer, affirmation, DW / 2, 240, 14, hx(UI["text_soft"]))
+        day = self.daily_day
+        cur = (day - 1) % len(DAILY)
+        bw = (360 - 6 * 6) / 7
+        for i, amount in enumerate(DAILY):
+            x1 = 60 + i * (bw + 6)
+            fill, border = ((UI["mint"], UI["mint_hi"]) if i < cur else (UI["today"], "#ffd166") if i == cur
+                            else (UI["card"], UI["card_border"]))
+            self.bordered(cv, x1, 266, x1 + bw, 340, 10, hx(fill), hx(border), 2 if i == cur else 1)
+            self.label(layer, f"Day {i + 1}", x1 + bw / 2, 280, 10, hx(UI["text"]), bold=True)
+            self.coin_icon(cv, x1 + bw / 2, 302, 9)
+            self.label(layer, amount, x1 + bw / 2, 325, 13, hx("#ffd166"), bold=True)
+        self.coin_amount(layer, f"+{DAILY[cur]}", DW / 2, 378, 30)
+        streak = f"{day}-day streak. See you tomorrow!" if day > 1 else "Come back daily for bigger treats"
+        self.label(layer, streak, DW / 2, 410, 12, hx(UI["text_muted"]))
+        self.make_button(layer, 160, 434, 320, 478, "Claim", self.claim_daily, hx(UI["primary"]), hx(UI["primary_hi"]),
+                         size=20, into=self.popup_buttons)
+
+    # ---------- persistence ----------
+    def load_save(self):
+        def as_int(value, low):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(value)
+            return max(low, value)
+
+        try:
+            with open(self.save_file, encoding="utf-8") as f:
+                data = json.load(f)
+            best = {str(k): as_int(v, 1) for k, v in data.get("best", {}).items()}
+            coins = as_int(data.get("coins", 0), 0)
+            owned = {i for i in data.get("owned", []) if i in ITEMS}
+            equipped = {c: i for c, i in data.get("equipped", {}).items() if i in ITEMS and ITEMS[i]["cat"] == c}
+            progress = {k: as_int(data.get(k, d), d) for k, d in PROGRESS.items()}
+            last_claim = str(data.get("last_claim", ""))
+            daily_done = str(data.get("daily_done", ""))
+            unlocked = {i for i in data.get("achievements", []) if i in {a["id"] for a in ACHIEVEMENTS}}
+            mode = data.get("mode") if data.get("mode") in MODES else "classic"
+            n = data.get("n") if type(data.get("n")) is int and data.get("n") in SIZES else 4
+        except (OSError, ValueError, AttributeError, TypeError):
+            best, coins, owned, equipped, progress = {}, 0, set(), {}, dict(PROGRESS)
+            last_claim, daily_done, unlocked, mode, n = "", "", set(), "classic", 4
+        # A valid save always has xp below the next level; a larger value would stall the level-up loop.
+        progress["xp"] = min(progress["xp"], xp_needed(progress["level"]) - 1)
+        self.best, self.coins, self.last_claim, self.daily_done = best, coins, last_claim, daily_done
+        self.unlocked, self.mode, self.n = unlocked, mode, n
+        for k, v in progress.items():
+            setattr(self, k, v)
+        self.owned = owned | {i for i, item in ITEMS.items() if item["price"] == 0}
+        self.equipped = {**DEFAULTS, **{c: i for c, i in equipped.items() if i in self.owned}}
+
+    def save(self):
+        data = {"best": self.best, "coins": self.coins, "owned": sorted(self.owned), "equipped": self.equipped,
+                "last_claim": self.last_claim, "daily_done": self.daily_done,
+                "achievements": sorted(self.unlocked), "mode": self.mode, "n": self.n,
+                **{k: getattr(self, k) for k in PROGRESS}}
+        # Write to a temp file and swap it in, so a crash or kill mid-write can't corrupt the save.
+        tmp = self.save_file + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, self.save_file)
+        except OSError:
+            pass
+
+
+class SlidePuzzleApp(App):
+    title = "Softslide"
+    icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon.png")
+
+    def build(self):
+        Window.clearcolor = hx(UI["bg"])
+        if DEBUG:
+            self.title += " (debug)"
+        name = "save_debug.json" if DEBUG else "save.json"
+        return PuzzleGame(os.path.join(self.user_data_dir, name))
+
+    def on_pause(self):
+        return True
+
+    def on_resume(self):
+        self.root.check_daily()
+        self.root.redraw_popup()
+
+
+if __name__ == "__main__":
+    SlidePuzzleApp().run()

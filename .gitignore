@@ -11,3 +11,10 @@ Thumbs.db
 
 # Env files
 .env
+
+# Python
+__pycache__/
+
+# Signing keys (back these up elsewhere; never commit)
+*.keystore
+*.jks

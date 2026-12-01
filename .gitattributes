@@ -1,0 +1,8 @@
+# Keep LF line endings in the repo and in working copies on every OS (the APK is built on Linux).
+* text=auto eol=lf
+
+# Binary assets: never touch their bytes.
+*.png binary
+*.wav binary
+*.jpg binary
+*.keystore binary

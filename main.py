@@ -110,8 +110,9 @@ MODE_MULT = {"timed": 1.5, "moves": 1.5}
 TIME_LIMIT = {3: 60, 4: 180, 5: 360, 6: 600}
 MOVE_LIMIT = {3: 80, 4: 240, 5: 550, 6: 1100}
 DAILY_CHALLENGE_BONUS = 50
-# Appended to the Daily share text once the game has a store link.
-SHARE_URL = ""
+# Appended to the Daily share text (matches package.domain + package.name in buildozer.spec).
+SHARE_URL = "https://play.google.com/store/apps/details?id=io.github.akrc84.softslide"
+BACK_EXIT_WINDOW = 2.0  # seconds: a second back press within this closes the app
 
 # Picture gallery: display name, price and level per picture (price 0 = owned from the start).
 # Solving a picture for the first time adds it to the gallery and pays PICTURE_BONUS.
@@ -422,6 +423,7 @@ class PuzzleGame(Widget):
         self.popup_visible, self.daily_day = False, 1
         self.toasts, self.toast_text = [], ""
         self.game_id, self.hint_busy = 0, False
+        self.last_back = -BACK_EXIT_WINDOW
         self.coins_shown, self.counter_event = float(self.coins), None
         self.lvl_shown, self.frac_shown = self.level, self.xp / xp_needed(self.level)
         self.layers = [Widget() for _ in range(7)]
@@ -1696,6 +1698,13 @@ class PuzzleGame(Widget):
         if self.modal:
             if key == 27:  # Esc / Android back closes the modal instead of quitting
                 self.close_modal()
+            return True
+        if key == 27:  # Esc / Android back: ask for a second press so a stray tap doesn't close the game
+            now = time.monotonic()
+            if now - self.last_back < BACK_EXIT_WINDOW:
+                return False  # let Kivy close the app
+            self.last_back = now
+            self.toast("Press back again to exit" if TOUCH else "Press Esc again to quit")
             return True
         k = ARROW_KEYS.get(key) or (codepoint or "").lower()
         if k in DIRS:

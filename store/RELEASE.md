@@ -1,0 +1,46 @@
+# Releasing Softslide to Google Play
+
+Builds run on GitHub Actions (`.github/workflows/android.yml`):
+- **Push to `main`** → debug APK (artifact `softslide-debug-apk`) to install on a phone for testing.
+- **Push a tag `v*`** (e.g. `v1.0.0`), or **Actions → Build Android app → Run workflow** with *release*
+  ticked → signed **AAB** (artifact `softslide-release-aab`) to upload to Play.
+
+Every build runs the unit tests first and checks the native libraries for 16 KB page alignment.
+
+## One-time setup: the upload key
+
+Google Play signs the app for users ("Play App Signing"); you sign uploads with your own **upload key**.
+
+1. Create the keystore (needs a JDK; `keytool` comes with it). Pick strong passwords and keep them:
+   ```
+   keytool -genkeypair -v -keystore softslide-upload.keystore -alias softslide -keyalg RSA -keysize 4096 -validity 10000
+   ```
+2. **Back it up** somewhere safe outside this repo (password manager / encrypted drive). Never commit it.
+   If it's lost, Google can reset the upload key, but it takes time.
+3. Turn it into text for GitHub:
+   - PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("softslide-upload.keystore")) | Set-Clipboard`
+   - Git Bash: `base64 -w0 softslide-upload.keystore`
+4. In the repo: **Settings → Secrets and variables → Actions → New repository secret**, add:
+   | Secret | Value |
+   |---|---|
+   | `KEYSTORE_BASE64` | the base64 text from step 3 |
+   | `KEYSTORE_PASSWORD` | the keystore password |
+   | `KEY_ALIAS` | `softslide` |
+   | `KEY_PASSWORD` | the key password (same as the keystore password if you didn't set one) |
+
+## Each release
+
+1. Bump `version` in `buildozer.spec` (e.g. `1.0` → `1.1`). Play rejects an upload whose version code it
+   has seen before, and the version code is derived from this.
+2. Commit, then tag and push: `git tag v1.1.0 && git push origin v1.1.0`.
+3. When the workflow finishes, download `softslide-release-aab` from the run's page.
+4. Play Console → Testing (or Production) → Create new release → upload the `.aab` → add release notes →
+   review and roll out.
+
+First upload only: Play Console asks you to enroll in Play App Signing; accept the default
+(Google-generated app signing key).
+
+## Before the very first upload
+- [ ] A debug APK from CI installed and played on a real phone: sounds, vibration, Share on the Daily
+      win panel, choosing a photo (try a portrait photo taken with the camera), back button behaviour.
+- [ ] Play Console paperwork done: see `store/LISTING.md`.

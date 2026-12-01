@@ -5,3 +5,4 @@
 *.png binary
 *.wav binary
 *.jpg binary
+*.keystore binary

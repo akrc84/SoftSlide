@@ -14,3 +14,7 @@ Thumbs.db
 
 # Python
 __pycache__/
+
+# Signing keys (back these up elsewhere; never commit)
+*.keystore
+*.jks

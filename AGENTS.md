@@ -76,8 +76,10 @@ A cozy, pastel sliding tile puzzle (3×3 to 6×6) written in Python. The primary
 - Delete temp scripts/screenshots and `%APPDATA%\slidepuzzle` (test save data) afterwards. A fresh save always opens the daily-reward popup first; claim it (`claim_daily()`) before driving the game.
 
 ## Before publishing
-- Change `package.domain` in `buildozer.spec` from `org.example`.
-- The Play Store needs a signed release build (`buildozer android release`, AAB) and a current target API (set `android.api`; newer APIs may require the python-for-android `develop` branch – see the Buildozer install docs).
+- Package name is `io.github.akrc84.softslide` (`package.domain` + `package.name` in `buildozer.spec`). **Never change it**: Play ties the app to it, and `SHARE_URL` in `main.py` and `docs/` link to it.
+- Releases: `store/RELEASE.md` (upload key, GitHub secrets, version bump, tag `v*` → signed AAB). Store listing, privacy policy, data safety and content rating answers: `store/LISTING.md`. Privacy policy page: `docs/privacy.html` (GitHub Pages from `main` `/docs`); update it if the app ever collects or sends data.
+- Target API 36 and NDK 28c are set for Play's target-API and 16 KB page-size rules; CI runs `tools/check_16kb.sh` on every build.
+- Store art: `python tools/make_store_art.py` regenerates `store/screenshots/` and `store/feature-graphic.png` from the real game.
 
 ## To-do (open issues from the security review)
 - **Editing the save:** anyone can edit `save.json` to give themselves coins. This doesn't matter while there are no real-money purchases. If purchases are added, they must be verified on a server (a local checksum/HMAC only deters casual edits, because the key ships inside the APK).

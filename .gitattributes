@@ -6,3 +6,4 @@
 *.wav binary
 *.jpg binary
 *.keystore binary
+*.ttf binary

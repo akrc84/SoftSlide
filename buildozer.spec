@@ -6,7 +6,7 @@ package.domain = io.github.akrc84
 version = 1.0
 
 source.dir = .
-source.include_exts = py,png,wav
+source.include_exts = py,png,wav,ttf
 source.exclude_dirs = bin, .buildozer, .github, .vscode, __pycache__, tools, tests, docs, store, SoftSlide, build-logs
 # The picture art source; the game loads the PNGs rendered from it (tools/make_pictures.py).
 source.exclude_patterns = pictures.py

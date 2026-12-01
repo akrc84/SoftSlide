@@ -5,10 +5,14 @@
     python tools/ci_build.py debug     # package the debug APK with Gradle
     python tools/ci_build.py release   # package the signed release AAB (needs the P4A_RELEASE_* env vars)
 
+Set BUILD_ARCHS (e.g. "arm64-v8a") to override android.archs from buildozer.spec; CI builds debug APKs for
+arm64 only, which halves compile time, while release builds keep every arch from the spec.
+
 The phases are exactly what `buildozer android debug` / `release` do internally, in the same order
 (Buildozer.prepare_for_build, then Buildozer.build). Each phase repeats the earlier ones' checks, which are
 quick because their work is already done.
 """
+import os
 import sys
 
 from buildozer import Buildozer
@@ -18,7 +22,11 @@ PHASES = ("tools", "libs", "debug", "release")
 
 
 def run(phase):
-    b = Buildozer(target="android")
+    b = Buildozer()
+    archs = os.environ.get("BUILD_ARCHS", "").strip()
+    if archs and archs != "spec":
+        b.config.set("app", "android.archs", archs)  # read when the Android target is created, just below
+    b.set_target("android")
     target = b.target
     b.logger.info(f"=== Phase: {phase} ===")
     target.check_requirements()

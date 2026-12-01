@@ -42,9 +42,27 @@ from kivy.core.window import Window  # noqa: E402
 from kivy.graphics import Color, Ellipse, Fbo, Mesh, Quad, Rectangle, RoundedRectangle, SmoothLine  # noqa: E402
 from kivy.graphics.texture import Texture  # noqa: E402
 from kivy.properties import NumericProperty  # noqa: E402
+from kivy.core.text import LabelBase  # noqa: E402
 from kivy.uix.label import Label  # noqa: E402
 from kivy.uix.widget import Widget  # noqa: E402
 from kivy.utils import get_color_from_hex as hx, platform  # noqa: E402
+
+# Fonts (SIL Open Font License, made by tools/make_fonts.py): Nunito replaces Kivy's default Roboto for all
+# text (ExtraBold for bold=True); Fredoka is the rounded title font for the logo, headings and tile numbers.
+FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "fonts")
+
+
+def _register_fonts():
+    try:
+        LabelBase.register("Roboto", fn_regular=os.path.join(FONT_DIR, "Nunito-Medium.ttf"),
+                           fn_bold=os.path.join(FONT_DIR, "Nunito-ExtraBold.ttf"))
+        LabelBase.register("Title", fn_regular=os.path.join(FONT_DIR, "Fredoka-SemiBold.ttf"))
+        return "Title"
+    except Exception:  # missing font files: keep Kivy's Roboto
+        return "Roboto"
+
+
+TITLE_FONT = _register_fonts()
 
 import billing  # noqa: E402
 import daily  # noqa: E402
@@ -106,6 +124,13 @@ MODES = {
     "moves": dict(name="Move Limit", tag="Every move counts. 1.5x coins"),
 }
 MODE_MULT = {"timed": 1.5, "moves": 1.5}
+# Picture mode with numbers off: hold the board this long to peek at the numbers. Solving with numbers off
+# from the first move and without peeking multiplies the coins.
+PEEK_HOLD = 0.45
+# First-time players: a 3x3 first board, a "how to play" card, and the best tile glowing (free) for
+# the first few moves. The daily treat waits until after the first win.
+GUIDED_MOVES = 3
+NO_NUMBERS_MULT = 1.25
 TIME_LIMIT = {3: 60, 4: 180, 5: 360, 6: 600}
 MOVE_LIMIT = {3: 80, 4: 240, 5: 550, 6: 1100}
 DAILY_CHALLENGE_BONUS = 50
@@ -369,7 +394,7 @@ def fade_out(widget, then, d=0.15):
 class Tile(Widget):
     glow = NumericProperty(0)
 
-    def __init__(self, value, frac, skin, size, u, picture=None, **kw):
+    def __init__(self, value, frac, skin, size, u, picture=None, numbers=True, **kw):
         super().__init__(size_hint=(None, None), size=(size, size), **kw)
         self.u = u
         h0, h1 = skin["hue"]
@@ -422,12 +447,16 @@ class Tile(Widget):
             fg, shade, self.shade_off = hsv(h, 0.45, 1.0), hsv(h, 0.9, 1.0, 0.45), (0, -2)
         else:
             fg, shade, self.shade_off = (1, 1, 1, 1), hsv(h, 0.85 * tint, 0.42), (1, -3)
-        self.shade = Label(text=str(value), font_size=font, bold=True, color=shade)
-        self.text = Label(text=str(value), font_size=font, bold=True, color=fg)
+        self.shade = Label(text=str(value), font_size=font, bold=True, color=shade, font_name=TITLE_FONT)
+        self.text = Label(text=str(value), font_size=font, bold=True, color=fg, font_name=TITLE_FONT)
         self.add_widget(self.shade)
         self.add_widget(self.text)
+        self.set_numbers(numbers)
         self.bind(pos=self.layout, glow=self.on_glow)
         self.layout()
+
+    def set_numbers(self, on):
+        self.shade.opacity = self.text.opacity = 1 if on else 0
 
     def on_glow(self, *_):
         self.glow_color.a = self.glow
@@ -475,9 +504,10 @@ class PuzzleGame(Widget):
         self.xp_fill = None
         self.modal, self.store_tab, self.store_page, self.store_msg = None, "tiles", 0, ""
         self.menu_n = self.n
-        self.popup_visible, self.daily_day = False, 1
+        self.popup_visible, self.daily_day, self.popup_kind = False, 1, "daily"
         self.toasts, self.toast_text = [], ""
         self.game_id, self.hint_busy = 0, False
+        self.peek_event, self.peeking = None, False
         self.last_back = -BACK_EXIT_WINDOW
         self.coins_shown, self.counter_event = float(self.coins), None
         self.lvl_shown, self.frac_shown = self.level, self.xp / xp_needed(self.level)
@@ -485,8 +515,15 @@ class PuzzleGame(Widget):
         self.bg, self.tile_layer, self.fx, self.overlay, self.store, self.popup, self.toast_layer = self.layers
         for layer in self.layers:
             self.add_widget(layer)
+        self.guide_left = 0
+        if not self.tutorial_done:
+            self.mode, self.n = "classic", 3  # a gentle first board
+            self.menu_n = 3
         self.reset_state()
-        self.check_daily()
+        if self.tutorial_done:
+            self.check_daily()
+        else:
+            self.show_howto()
         self.bind(size=self.on_resize, pos=self.on_resize)
         Clock.schedule_interval(self.tick, 0.25)
         Window.bind(on_keyboard=self.on_keyboard)
@@ -594,8 +631,9 @@ class PuzzleGame(Widget):
         self.rrect(canvas, x1 - width, y1 - width, x2 + width, y2 + width, r + width, border)
         self.rrect(canvas, x1, y1, x2, y2, r, fill)
 
-    def label(self, parent, text, x, y, size, color, bold=False, left=False):
-        lbl = Label(text=str(text), font_size=size * self.u, bold=bold, color=color, size_hint=(None, None))
+    def label(self, parent, text, x, y, size, color, bold=False, left=False, title=False):
+        lbl = Label(text=str(text), font_size=size * self.u, bold=bold, color=color, size_hint=(None, None),
+                    font_name=TITLE_FONT if title else "Roboto")
         if left:
             lbl.texture_update()
             lbl.size = lbl.texture_size
@@ -683,6 +721,13 @@ class PuzzleGame(Widget):
             self.draw_toast()
         self.update_hud()
 
+    def tip_text(self):
+        if not self.tutorial_done and self.guide_left:
+            return "Slide the glowing tile into the empty space"
+        if not self.tutorial_done:
+            return f"Put the tiles in order, 1 to {self.n * self.n - 1}, empty space last"
+        return "Tap a tile or swipe to slide" if TOUCH else "Click, swipe or use the arrow keys"
+
     @property
     def theme(self):
         return ITEMS[self.equipped["bg"]]
@@ -706,10 +751,13 @@ class PuzzleGame(Widget):
         self.bordered(self.bg.canvas, x1, y1, x2, y2, 20, hx(th["panel"]), hx(th["border"]))
 
     def draw_header(self):
-        self.label(self.bg, TITLE, DW / 2 + 2, 39, 36, hx(UI["title_shadow"]), bold=True)
-        self.label(self.bg, TITLE, DW / 2, 36, 36, hx(UI["title"]), bold=True)
+        self.label(self.bg, TITLE, DW / 2 + 2, 39, 40, hx(UI["title_shadow"]), bold=True, title=True)
+        self.label(self.bg, TITLE, DW / 2, 36, 40, hx(UI["title"]), bold=True, title=True)
         if DEBUG:
-            self.label(self.bg, "DEBUG", 12, 14, 11, hx("#ff5f5f"), bold=True, left=True)
+            self.label(self.bg, "DEBUG", 12, 9, 10, hx("#ff5f5f"), bold=True, left=True)
+        if self.mode == "picture":  # numbers on/off for picture puzzles
+            self.make_button(self.bg, 20, 20, 104, 46, "Numbers", self.toggle_numbers,
+                             *self.toggle_colors(self.show_numbers), size=13)
         if self.plus:  # supporter heart; tapping it opens the thank-you screen
             sx, sy = self.pt(436, 34)
             with self.bg.canvas:
@@ -722,8 +770,7 @@ class PuzzleGame(Widget):
                              hx(UI["lilac_hi"]), size=13)
         self.label(self.bg, self.mode_line(), DW / 2, 66, 13, hx(UI["text"]), bold=True)
         if self.wins == 0:
-            hint = "Tap a tile or swipe to slide" if TOUCH else "Click, swipe or use the arrow keys"
-            self.label(self.bg, hint, DW / 2, 89, 13, hx(UI["text_soft"]))
+            self.tip_label = self.label(self.bg, self.tip_text(), DW / 2, 89, 13, hx(UI["text_soft"]))
         else:
             self.lv_label = self.label(self.bg, "", 30, 89, 14, hx("#ffd166"), bold=True, left=True)
             self.rrect(self.bg.canvas, 82, 84, 372, 94, 5, hx(UI["shadow_soft"]))
@@ -775,7 +822,7 @@ class PuzzleGame(Widget):
         pics = self.picture_tiles() if self.mode == "picture" else None
         pic = pics[v - 1] if pics else None
         tile = Tile(v, (v - 1) / (self.n * self.n - 1), skin, self.cell * self.u, self.u, picture=pic,
-                    pos=self.cell_pos(r, c))
+                    numbers=self.numbers_visible() or pic is None, pos=self.cell_pos(r, c))
         self.tile_layer.add_widget(tile)
         self.tiles[v] = tile
 
@@ -981,6 +1028,9 @@ class PuzzleGame(Widget):
         self.moves, self.elapsed, self.started, self.reward = 0, 0.0, False, 0
         self.stars = self.stars_shown = self.level_bonus = self.hints_used = self.daily_bonus = 0
         self.picture_bonus = 0
+        # The no-numbers bonus needs numbers off from the start and no peeking.
+        self.numbers_seen = self.mode == "picture" and self.show_numbers
+        self.peeked = self.peeking = False
         self.won = self.lost = self.celebrated = self.overlay_visible = self.new_best = False
         self.game_id += 1
         self.plan, self.plan_board, self.hint_value = [], None, None
@@ -997,6 +1047,8 @@ class PuzzleGame(Widget):
                     tile = self.tiles[v]
                     tile.opacity = 0
                     (Animation(opacity=0, d=(r + c) * 0.025) + Animation(opacity=1, d=0.2, t="out_quad")).start(tile)
+        if self.guide_left:
+            self.guide_next()  # first-time players keep their glowing guide on a fresh board
 
     def play_mode(self, mode):
         self.mode = mode
@@ -1005,6 +1057,91 @@ class PuzzleGame(Widget):
         self.modal = None
         self.save()
         self.new_game()
+
+    def guide_next(self):
+        """Make the best next tile glow, like a hint but free (first-time players only)."""
+        plan = solver.solve(self.flat(), self.n)
+        if not plan or self.won:
+            self.guide_left = 0
+            return
+        r, c = divmod(plan[0], self.n)
+        self.hint_value = self.grid[r][c]
+        if self.hint_value in self.tiles:
+            self.tiles[self.hint_value].set_hint(True)
+
+    # ---------- first-time "how to play" ----------
+    def show_howto(self):
+        self.popup_kind, self.popup_visible = "howto", True
+        fade_in(self.popup, 0.3)
+
+    def close_howto(self):
+        self.popup_visible = False
+        self.popup_buttons.clear()
+        fade_out(self.popup, self.redraw_popup)
+        self.guide_left = GUIDED_MOVES
+        self.guide_next()
+        if getattr(self, "tip_label", None):
+            self.tip_label.text = self.tip_text()
+
+    def close_popup(self):
+        (self.close_howto if self.popup_kind == "howto" else self.claim_daily)()
+
+    def draw_howto(self):
+        layer, cv = self.popup, self.popup.canvas
+        self.rrect(cv, 40, 166, 440, 516, 26, hx(UI["shadow"]))
+        self.bordered(cv, 40, 160, 440, 510, 26, hx(UI["panel"]), hx(UI["accent"]))
+        self.label(layer, "HOW TO PLAY", DW / 2, 196, 28, (1, 1, 1, 1), bold=True, title=True)
+        last = self.n * self.n - 1
+        self.label(layer, f"Put the tiles in order, 1 to {last},", DW / 2, 232, 15, hx(UI["text"]))
+        self.label(layer, "with the empty space bottom-right.", DW / 2, 252, 15, hx(UI["text"]))
+        cell, gap = 38, 6
+        size = 3 * cell + 2 * gap
+        x0, y0 = DW / 2 - size / 2, 272
+        skin = ITEMS[self.equipped["tiles"]]
+        for i in range(9):  # a tiny solved board
+            r, c = divmod(i, 3)
+            x, y = x0 + c * (cell + gap), y0 + r * (cell + gap)
+            if i == 8:
+                self.rrect(cv, x, y, x + cell, y + cell, 8, hx(self.theme["slot"]))
+                continue
+            layer.add_widget(Tile(i + 1, i / 8, skin, cell * self.u, self.u, pos=self.pt(x, y + cell)))
+        how = "Tap a tile next to the gap, or swipe" if TOUCH else "Click a tile next to the gap, or swipe"
+        self.label(layer, how, DW / 2, 424, 13, hx(UI["text_soft"]))
+        self.make_button(layer, 160, 444, 320, 488, "Let's go", self.close_howto, hx(UI["primary"]),
+                         hx(UI["primary_hi"]), size=20, into=self.popup_buttons)
+
+    def numbers_visible(self):
+        return self.show_numbers or self.peeking or self.mode != "picture"
+
+    def no_numbers_bonus(self):
+        return self.mode == "picture" and not self.numbers_seen and not self.peeked
+
+    def toggle_numbers(self):
+        self.show_numbers = not self.show_numbers
+        if self.show_numbers and self.started:
+            self.numbers_seen = True  # turned on mid-game: no bonus this board
+        elif not self.show_numbers:
+            self.numbers_seen = self.started  # bonus only when off from the first move
+            self.toast("Hold the board to peek at the numbers")
+        self.save()
+        self.rebuild()
+
+    def can_peek(self):
+        return (self.mode == "picture" and not self.show_numbers and not (self.won or self.lost)
+                and not (self.modal or self.popup_visible or self.overlay_visible))
+
+    def start_peek(self, *_):
+        self.peek_event = None
+        if self.can_peek():
+            self.peeking = self.peeked = True
+            for tile in self.tiles.values():
+                tile.set_numbers(True)
+            self.feedback("tap")
+
+    def end_peek(self):
+        self.peeking = False
+        for tile in self.tiles.values():
+            tile.set_numbers(self.numbers_visible())
 
     def play_picture(self, choice):
         self.picture_choice = choice
@@ -1067,6 +1204,12 @@ class PuzzleGame(Widget):
         self.feedback("slide")
         self.started = True
         self.moves += moved
+        if self.guide_left:
+            self.guide_left -= 1
+            if self.guide_left and not self.is_solved():
+                self.guide_next()
+            elif self.wins == 0 and getattr(self, "tip_label", None):
+                self.tip_label.text = self.tip_text()
         if self.is_solved():
             self.win()
         elif self.mode == "moves" and self.moves >= MOVE_LIMIT[self.n]:
@@ -1075,6 +1218,10 @@ class PuzzleGame(Widget):
 
     def win(self):
         self.won = True
+        if not self.tutorial_done:
+            self.tutorial_done = True
+            self.guide_left = 0
+            Clock.schedule_once(lambda dt: self.check_daily(), 2.6)  # the treat lands after the first win
         self.win_word = random.choice(WIN_WORDS)
         if self.mode == "daily":
             day = self.board_date.isoformat()
@@ -1097,6 +1244,8 @@ class PuzzleGame(Widget):
         self.streak += 1
         self.wins += 1
         mult = STAR_MULT[self.stars] * (1 + self.streak_bonus()) * MODE_MULT.get(self.mode, 1)
+        if self.no_numbers_bonus():
+            mult *= NO_NUMBERS_MULT
         self.reward = (round(REWARD[self.n] * mult) + (NEW_BEST_BONUS if self.new_best else 0)
                        + self.daily_bonus + self.picture_bonus)
         self.xp += 10 * self.n * self.stars
@@ -1283,7 +1432,7 @@ class PuzzleGame(Widget):
         if self.lost:
             self.rrect(cv, cx - 150, cy - 64, cx + 150, cy + 76, 24, hx(UI["shadow"]))
             self.bordered(cv, cx - 150, cy - 70, cx + 150, cy + 70, 24, hx(UI["lost"]), hx(UI["lost_border"]))
-            self.label(layer, self.fail_msg, cx, cy - 28, 36, (1, 1, 1, 1), bold=True)
+            self.label(layer, self.fail_msg, cx, cy - 28, 36, (1, 1, 1, 1), bold=True, title=True)
             self.label(layer, "So close! Take a breath, you've got this.", cx, cy + 10, 14, hx(UI["text"]))
             self.label(layer, "Tap to try again", cx, cy + 44, 16, hx("#ffd166"), bold=True)
             return
@@ -1300,7 +1449,7 @@ class PuzzleGame(Widget):
             lit = i < self.stars_shown
             self.star(cv, sx, sy + 2, r + 3, hx("#e6a100" if lit else UI["star_shadow"]))
             self.star(cv, sx, sy, r, hx("#ffd166" if lit else UI["star_off"]))
-        self.label(layer, self.win_word, cx, cy - 30, 40, (1, 1, 1, 1), bold=True)
+        self.label(layer, self.win_word, cx, cy - 30, 40, (1, 1, 1, 1), bold=True, title=True)
         t = int(self.elapsed)
         moves = f"{self.moves} move{'s' if self.moves != 1 else ''}"
         self.label(layer, f"{moves}  ·  {t // 60}:{t % 60:02d}", cx, cy + 4, 18, hx(UI["text"]))
@@ -1316,6 +1465,8 @@ class PuzzleGame(Widget):
             details.append(f"Daily +{self.daily_bonus}")
         if self.picture_bonus:
             details.append(f"New art +{self.picture_bonus}")
+        if self.no_numbers_bonus():
+            details.append(f"No numbers x{NO_NUMBERS_MULT:g}")
         self.label(layer, " · ".join(details), cx, cy + 64, 12, hx(UI["text_soft"]))
         if self.level_bonus:
             msg, col = f"LEVEL UP!  Level {self.level}  +{self.level_bonus}", hx("#ffd166")
@@ -1536,7 +1687,7 @@ class PuzzleGame(Widget):
         self.bordered(cv, 20, 20, 460, 678, 26, hx(UI["panel"]), hx(UI["accent"]))
         title = {"store": "STORE", "modes": "GAME MODE", "awards": "ACHIEVEMENTS", "gallery": "GALLERY",
                  "plus": "SOFTSLIDE PLUS", "photo": "YOUR PHOTO"}[self.modal]
-        self.label(layer, title, DW / 2, 56, 30, (1, 1, 1, 1), bold=True)
+        self.label(layer, title, DW / 2, 56, 30, (1, 1, 1, 1), bold=True, title=True)
         {"store": self.draw_store, "modes": self.draw_modes, "awards": self.draw_awards,
          "gallery": self.draw_gallery, "plus": self.draw_plus, "photo": self.draw_photo}[self.modal]()
         self.make_button(layer, 170, 630, 310, 664, "Close", self.close_modal, hx(UI["lilac"]), hx(UI["lilac_hi"]),
@@ -1970,10 +2121,29 @@ class PuzzleGame(Widget):
         btn["action"]()
 
     def on_touch_down(self, touch):
-        self.set_pressed(self.button_at(*self.to_design(*touch.pos)))
+        x, y = self.to_design(*touch.pos)
+        self.set_pressed(self.button_at(x, y))
+        if self.peek_event:
+            self.peek_event.cancel()
+            self.peek_event = None
+        if self.pressed is None and self.can_peek() and self.cell_at(x, y) is not None:
+            self.peek_event = Clock.schedule_once(self.start_peek, PEEK_HOLD)
+        return True
+
+    def on_touch_move(self, touch):
+        if self.peek_event and max(abs(touch.x - touch.ox), abs(touch.y - touch.oy)) > 30 * self.u:
+            self.peek_event.cancel()  # it's a swipe, not a hold
+            self.peek_event = None
         return True
 
     def on_touch_up(self, touch):
+        if self.peek_event:
+            self.peek_event.cancel()
+            self.peek_event = None
+        if self.peeking:  # releasing a peek never moves a tile
+            self.end_peek()
+            self.set_pressed(None)
+            return True
         pressed = self.pressed
         self.set_pressed(None)
         if self.popup_visible or self.modal:
@@ -2001,7 +2171,7 @@ class PuzzleGame(Widget):
     def on_keyboard(self, window, key, scancode, codepoint, modifiers):
         if self.popup_visible:
             if key == 27:
-                self.claim_daily()
+                self.close_popup()
             return True
         if self.modal:
             if key == 27:  # Esc / Android back closes the modal instead of quitting
@@ -2031,8 +2201,9 @@ class PuzzleGame(Widget):
     # ---------- daily reward ----------
     def check_daily(self):
         today = datetime.date.today()
-        if self.last_claim == today.isoformat():
+        if self.last_claim == today.isoformat() or not self.tutorial_done or self.popup_visible:
             return
+        self.popup_kind = "daily"
         yesterday = (today - datetime.timedelta(days=1)).isoformat()
         self.daily_day = self.daily_streak + 1 if self.last_claim == yesterday else 1
         self.popup_visible = True
@@ -2066,9 +2237,12 @@ class PuzzleGame(Widget):
         with cv:
             Color(0.06, 0.02, 0.08, 0.78)
             Rectangle(pos=self.pos, size=self.size)
+        if self.popup_kind == "howto":
+            self.draw_howto()
+            return
         self.rrect(cv, 40, 176, 440, 516, 26, hx(UI["shadow"]))
         self.bordered(cv, 40, 170, 440, 510, 26, hx(UI["panel"]), hx(UI["accent"]))
-        self.label(layer, "DAILY TREAT", DW / 2, 206, 28, (1, 1, 1, 1), bold=True)
+        self.label(layer, "DAILY TREAT", DW / 2, 206, 28, (1, 1, 1, 1), bold=True, title=True)
         affirmation = AFFIRMATIONS[datetime.date.today().toordinal() % len(AFFIRMATIONS)]
         self.label(layer, affirmation, DW / 2, 240, 14, hx(UI["text_soft"]))
         day = self.daily_day
@@ -2130,6 +2304,9 @@ class PuzzleGame(Widget):
         style = field("photo_style", str, "original")
         self.photo_style = style if style in PHOTO_STYLES else "original"
         self.sound_on = field("sound", bool, True)
+        self.show_numbers = field("numbers", bool, True)
+        # Players who already have a win skip the first-time tutorial.
+        self.tutorial_done = field("tutorial", bool, False) or field("wins", int, 0) > 0
         self.haptics_on = field("haptics", bool, True)
         # A valid save always has xp below the next level; a larger value would stall the level-up loop.
         progress["xp"] = min(progress["xp"], xp_needed(progress["level"]) - 1)
@@ -2149,7 +2326,8 @@ class PuzzleGame(Widget):
                 "achievements": sorted(self.unlocked), "mode": self.mode, "n": self.n,
                 "pictures": sorted(self.owned_pictures), "gallery": sorted(self.gallery),
                 "picture_choice": self.picture_choice, "photo": self.photo_file, "photo_style": self.photo_style,
-                "sound": self.sound_on, "haptics": self.haptics_on, "plus": self.plus,
+                "sound": self.sound_on, "haptics": self.haptics_on, "plus": self.plus, "numbers": self.show_numbers,
+                "tutorial": self.tutorial_done,
                 **{k: getattr(self, k) for k in PROGRESS}}
         # Write to a temp file and swap it in, so a crash or kill mid-write can't corrupt the save.
         tmp = self.save_file + ".tmp"

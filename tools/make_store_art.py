@@ -54,6 +54,7 @@ def shot(name):
 
 def lived_in(g):
     """A player a few days in: some coins, levels, wins and unlocks."""
+    g.tutorial_done, g.guide_left = True, 0
     g.claim_daily()
     g.toasts.clear()
     g.coins, g.coins_shown = 840, 840.0
@@ -196,12 +197,14 @@ def feature_graphic(g):
                                  ("Cozy sliding puzzles", 38, main.UI["text"], 190),
                                  ("No ads. No pressure. Just calm little wins.", 24, main.UI["text_soft"], 140)):
         if size > 100:
-            shadow = Label(text=text, font_size=size, bold=True, color=hx(main.UI["title_shadow"]))
+            shadow = Label(text=text, font_size=size, bold=True, color=hx(main.UI["title_shadow"]),
+                           font_name=main.TITLE_FONT)
             shadow.texture_update()
             shadow.size = shadow.texture_size
             shadow.pos = (64 + 4, y - 5)
             art.add_widget(shadow)
-        lbl = Label(text=text, font_size=size, bold=size > 30, color=hx(color))
+        lbl = Label(text=text, font_size=size, bold=size > 30, color=hx(color),
+                    font_name=main.TITLE_FONT if size > 100 else "Roboto")
         lbl.texture_update()
         lbl.size = lbl.texture_size
         lbl.pos = (64, y)

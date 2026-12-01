@@ -9,6 +9,7 @@ Star ratings, win streaks, XP levels, achievements and a daily login reward keep
 Run with --debug (or SLIDE_DEBUG=1) to use a separate save that starts with 10000 coins.
 """
 import colorsys
+import contextlib
 import datetime
 import json
 import math
@@ -72,6 +73,11 @@ import solver  # noqa: E402
 # Layout is designed on a 480x690 canvas (y grows downward) and scaled to fit the screen.
 DW, DH = 480, 690
 BOARD_X, BOARD_Y, BOARD_SIZE = 30, 180, 420
+# Tall screens (most phones): the main screen is three bands, header (y < ZONE_BOARD), board, and the button
+# row (y >= ZONE_BUTTONS). Extra height goes into safe margins at the top and bottom (status bar, camera cutout,
+# gesture bar) and the gaps between the bands, never inside a band. Menus and popups stay one centered block.
+ZONE_BOARD, ZONE_BUTTONS = 172, 612
+SAFE_TOP, SAFE_BOTTOM, MAX_GAP = 44, 40, 90
 PAD, GAP = 12, 10
 ANIM_TIME = 0.12
 TITLE = "softslide"
@@ -114,7 +120,7 @@ STAR_MULT = {1: 1.0, 2: 1.5, 3: 2.0}
 STREAK_STEP, STREAK_CAP = 0.1, 0.5
 DAILY = [20, 30, 40, 50, 60, 80, 150]
 PROGRESS = {"level": 1, "xp": 0, "wins": 0, "streak": 0, "daily_streak": 0,
-            "daily_count": 0, "daily_moves": 0}
+            "daily_count": 0, "daily_moves": 0, "daily_time": 0, "daily_stars": 0}
 
 MODES = {
     "classic": dict(name="Chill", tag="No timer, no pressure. Just vibes"),
@@ -130,6 +136,7 @@ PEEK_HOLD = 0.45
 # First-time players: a 3x3 first board, a "how to play" card, and the best tile glowing (free) for
 # the first few moves. The daily treat waits until after the first win.
 GUIDED_MOVES = 3
+GUIDE_MAX_N = 4  # the guide solves on the UI thread; bigger boards could stall a slow phone
 NO_NUMBERS_MULT = 1.25
 TIME_LIMIT = {3: 60, 4: 180, 5: 360, 6: 600}
 MOVE_LIMIT = {3: 80, 4: 240, 5: 550, 6: 1100}
@@ -497,6 +504,7 @@ class PuzzleGame(Widget):
         if DEBUG:
             self.coins = max(self.coins, DEBUG_COINS)
         self.u, self.ox, self.oy = 1.0, 0.0, 0.0
+        self.zones, self.zone_height, self.centered_layout = (0.0, 0.0, 0.0), DH, False
         self.tiles, self.particles, self.events = {}, [], []
         self.buttons, self.modal_buttons, self.popup_buttons, self.overlay_buttons = [], [], [], []
         self.pressed = None
@@ -516,6 +524,8 @@ class PuzzleGame(Widget):
         for layer in self.layers:
             self.add_widget(layer)
         self.guide_left = 0
+        if self.mode == "daily" and self.daily_locked():  # saved on the Daily, but today's is already solved
+            self.mode = "classic"
         if not self.tutorial_done:
             self.mode, self.n = "classic", 3  # a gentle first board
             self.menu_n = 3
@@ -590,14 +600,51 @@ class PuzzleGame(Widget):
     def on_resize(self, *_):
         self.u = min(self.width / DW, self.height / DH)
         self.ox = self.x + (self.width - DW * self.u) / 2
-        self.oy = self.y + (self.height - DH * self.u) / 2
+        self.oy = self.y + (self.height - DH * self.u) / 2  # bottom of the centered block (menus, popups)
+        extra = max(0.0, self.height / self.u - DH)  # spare design height on tall screens
+        top = min(extra, SAFE_TOP)
+        bottom = min(extra - top, SAFE_BOTTOM)
+        rest = extra - top - bottom
+        gap1 = min(rest / 2, MAX_GAP)
+        gap2 = min(rest - gap1, MAX_GAP)
+        top += (rest - gap1 - gap2) / 2  # anything left over centers the layout
+        self.zones, self.zone_height = (top, gap1, gap2), DH + extra
         self.rebuild()
 
+    @contextlib.contextmanager
+    def centered(self):
+        """Draw menus and popups as one centered block (they don't fit the main screen's bands)."""
+        old, self.centered_layout = self.centered_layout, True
+        try:
+            yield
+        finally:
+            self.centered_layout = old
+
     def pt(self, x, y):
-        return self.ox + x * self.u, self.oy + (DH - y) * self.u
+        """Design point (480-wide canvas, y down) to screen pixels."""
+        if self.centered_layout:
+            return self.ox + x * self.u, self.oy + (DH - y) * self.u
+        top, gap1, gap2 = self.zones
+        yy = y + top + (gap1 if y >= ZONE_BOARD else 0) + (gap2 if y >= ZONE_BUTTONS else 0)
+        return self.ox + x * self.u, self.y + (self.zone_height - yy) * self.u
 
     def to_design(self, sx, sy):
-        return (sx - self.ox) / self.u, DH - (sy - self.oy) / self.u
+        """Screen pixels to a design point, for whatever is on top (a menu/popup, or the main screen)."""
+        x = (sx - self.ox) / self.u
+        if self.modal or self.popup_visible:
+            return x, DH - (sy - self.oy) / self.u
+        top, gap1, gap2 = self.zones
+        yy = self.zone_height - (sy - self.y) / self.u - top
+        if yy < ZONE_BOARD:
+            return x, yy
+        if yy < ZONE_BOARD + gap1:
+            return x, ZONE_BOARD - 0.5  # in the gap above the board
+        yy -= gap1
+        if yy < ZONE_BUTTONS:
+            return x, yy
+        if yy < ZONE_BUTTONS + gap2:
+            return x, ZONE_BUTTONS - 0.5  # in the gap above the buttons
+        return x, yy - gap2
 
     @property
     def cell(self):
@@ -621,10 +668,10 @@ class PuzzleGame(Widget):
 
     # ---------- drawing helpers ----------
     def rrect(self, canvas, x1, y1, x2, y2, r, color, texture=None):
+        bottom_left, top = self.pt(x1, y2), self.pt(x1, y1)[1]  # height from both ends, in case of a band gap
         with canvas:
             tint = Color(*color)
-            rounded(r * self.u, pos=self.pt(x1, y2), size=((x2 - x1) * self.u, (y2 - y1) * self.u),
-                    texture=texture)
+            rounded(r * self.u, pos=bottom_left, size=((x2 - x1) * self.u, top - bottom_left[1]), texture=texture)
         return tint
 
     def bordered(self, canvas, x1, y1, x2, y2, r, fill, border, width=2):
@@ -707,16 +754,17 @@ class PuzzleGame(Widget):
                  ("Awards", lambda: self.open_modal("awards"), "gold")]
         for i, (text, action, color) in enumerate(specs):
             x1 = BOARD_X + i * (bw + 12)
-            self.make_button(self.bg, x1, 620, x1 + bw, 664, text, action, hx(UI[color]), hx(UI[color + "_hi"]),
-                             size=15)
+            self.make_button(self.bg, x1, 616, x1 + bw, 668, text, action, hx(UI[color]), hx(UI[color + "_hi"]),
+                             size=16)
         self.draw_slots()
         self.draw_tiles()
         if self.overlay_visible:
             self.draw_overlay()
-        if self.modal:
-            self.draw_modal()
-        if self.popup_visible:
-            self.draw_popup()
+        with self.centered():
+            if self.modal:
+                self.draw_modal()
+            if self.popup_visible:
+                self.draw_popup()
         if self.toast_text:
             self.draw_toast()
         self.update_hud()
@@ -756,7 +804,7 @@ class PuzzleGame(Widget):
         if DEBUG:
             self.label(self.bg, "DEBUG", 12, 9, 10, hx("#ff5f5f"), bold=True, left=True)
         if self.mode == "picture":  # numbers on/off for picture puzzles
-            self.make_button(self.bg, 20, 20, 104, 46, "Numbers", self.toggle_numbers,
+            self.make_button(self.bg, 20, 18, 104, 48, "Numbers", self.toggle_numbers,
                              *self.toggle_colors(self.show_numbers), size=13)
         if self.plus:  # supporter heart; tapping it opens the thank-you screen
             sx, sy = self.pt(436, 34)
@@ -766,7 +814,7 @@ class PuzzleGame(Widget):
             self.buttons.append({"box": (418, 18, 456, 50), "tint": tint, "label": None, "action": self.open_plus,
                                  "color": hx("#ff8fb3"), "hover": hx("#ffc2d6")})
         else:
-            self.make_button(self.bg, 404, 20, 458, 46, "Plus", self.open_plus, hx(UI["lilac"]),
+            self.make_button(self.bg, 400, 18, 460, 48, "Plus", self.open_plus, hx(UI["lilac"]),
                              hx(UI["lilac_hi"]), size=13)
         self.label(self.bg, self.mode_line(), DW / 2, 66, 13, hx(UI["text"]), bold=True)
         if self.wins == 0:
@@ -784,7 +832,7 @@ class PuzzleGame(Widget):
         for i, name in enumerate(("MOVES", "TIME", "BEST", "COINS")):
             x1 = BOARD_X + i * (cw + 12)
             self.bordered(self.bg.canvas, x1, 108, x1 + cw, 162, 14, hx(th["panel"]), hx(th["border"]), 1)
-            self.label(self.bg, name, x1 + cw / 2, 123, 11, hx(UI["text_muted"]), bold=True)
+            self.label(self.bg, name, x1 + cw / 2, 123, 12, hx(UI["text_muted"]), bold=True)
             color = hx("#ffd166") if name == "COINS" else (1, 1, 1, 1)
             self.stat[name] = self.label(self.bg, "0", x1 + cw / 2, 145, 21, color, bold=True)
 
@@ -1039,6 +1087,9 @@ class PuzzleGame(Widget):
         if self.started and not self.won and self.streak:
             self.streak = 0
             self.save()
+        if self.mode == "daily" and self.daily_locked():  # today's Daily is done: carry on with Chill
+            self.mode, self.n = "classic", self.menu_n
+            self.save()
         self.reset_state()
         self.rebuild()
         for r, row in enumerate(self.grid):
@@ -1051,6 +1102,9 @@ class PuzzleGame(Widget):
             self.guide_next()  # first-time players keep their glowing guide on a fresh board
 
     def play_mode(self, mode):
+        if mode == "daily" and self.daily_locked():
+            self.toast(f"Today's puzzle is solved. A new one in {self.until_midnight()}")
+            return
         self.mode = mode
         if mode != "daily":
             self.n = self.menu_n
@@ -1060,6 +1114,9 @@ class PuzzleGame(Widget):
 
     def guide_next(self):
         """Make the best next tile glow, like a hint but free (first-time players only)."""
+        if self.n > GUIDE_MAX_N:
+            self.guide_left = 0
+            return
         plan = solver.solve(self.flat(), self.n)
         if not plan or self.won:
             self.guide_left = 0
@@ -1143,6 +1200,18 @@ class PuzzleGame(Widget):
         for tile in self.tiles.values():
             tile.set_numbers(self.numbers_visible())
 
+    # ---------- Daily lock: one solve per day ----------
+    def daily_locked(self):
+        """True once today's Daily is solved; it unlocks at local midnight."""
+        return self.daily_done == datetime.date.today().isoformat()
+
+    @staticmethod
+    def until_midnight():
+        now = datetime.datetime.now()
+        left = datetime.datetime.combine(now.date() + datetime.timedelta(days=1), datetime.time()) - now
+        minutes = max(1, int(left.total_seconds() // 60))
+        return f"{minutes // 60}h {minutes % 60}m" if minutes >= 60 else f"{minutes}m"
+
     def play_picture(self, choice):
         self.picture_choice = choice
         self.play_mode("picture")
@@ -1218,6 +1287,7 @@ class PuzzleGame(Widget):
 
     def win(self):
         self.won = True
+        first_solve = False
         if not self.tutorial_done:
             self.tutorial_done = True
             self.guide_left = 0
@@ -1225,11 +1295,11 @@ class PuzzleGame(Widget):
         self.win_word = random.choice(WIN_WORDS)
         if self.mode == "daily":
             day = self.board_date.isoformat()
-            if self.daily_done != day:
-                self.daily_done, self.daily_moves = day, self.moves
+            first_solve = self.daily_done != day
+            if first_solve:
+                self.daily_done, self.daily_moves, self.daily_time = day, self.moves, int(self.elapsed)
                 self.daily_count += 1
                 self.daily_bonus = DAILY_CHALLENGE_BONUS
-            self.daily_moves = min(self.daily_moves, self.moves)
         else:
             key = str(self.n)
             self.new_best = key not in self.best or self.moves < self.best[key]
@@ -1241,6 +1311,8 @@ class PuzzleGame(Widget):
             self.toast(f"{GALLERY[self.picture]['name']} added to your gallery!")
         three, two = STAR_MOVES[self.n]
         self.stars = 3 if self.moves <= three else 2 if self.moves <= two else 1
+        if self.mode == "daily" and first_solve:
+            self.daily_stars = self.stars
         self.streak += 1
         self.wins += 1
         mult = STAR_MULT[self.stars] * (1 + self.streak_bonus()) * MODE_MULT.get(self.mode, 1)
@@ -1287,7 +1359,10 @@ class PuzzleGame(Widget):
         gid, n = self.game_id, self.n
 
         def work():
-            plan = solver.solve(board, n)
+            try:
+                plan = solver.solve(board, n)
+            except Exception:  # never leave hint_busy stuck: hint_ready reports "No hint available"
+                plan = []
             Clock.schedule_once(lambda dt: self.hint_ready(gid, board, plan))
         threading.Thread(target=work, daemon=True).start()
 
@@ -1476,16 +1551,19 @@ class PuzzleGame(Widget):
             msg, col = "Flawless. Tap for another one", hx("#7fe0c0")
         self.label(layer, msg, cx, cy + 98, 16, col, bold=True)
 
-    def share_text(self):
-        number = daily.number(self.board_date)
-        t = int(self.elapsed)
-        stars = "★" * self.stars + "☆" * (3 - self.stars)  # BMP-only characters; Android's bridge needs that
-        lines = [f"Softslide Daily #{number}", f"{stars}  {self.moves} moves · {t // 60}:{t % 60:02d}",
+    def share_text(self, saved=False):
+        """Daily share text for the board just solved, or (saved=True) today's stored result."""
+        if saved:
+            date, stars, moves, t = datetime.date.today(), self.daily_stars, self.daily_moves, self.daily_time
+        else:
+            date, stars, moves, t = self.board_date, self.stars, self.moves, int(self.elapsed)
+        star_text = "★" * stars + "☆" * (3 - stars)  # BMP-only characters; Android's bridge needs that
+        lines = [f"Softslide Daily #{daily.number(date)}", f"{star_text}  {moves} moves · {t // 60}:{t % 60:02d}",
                  "Can you beat it?"]
         return "\n".join(lines + ([SHARE_URL] if SHARE_URL else []))
 
-    def share_daily(self):
-        result = device.share_text(self.share_text(), "Share your result")
+    def share_daily(self, saved=False):
+        result = device.share_text(self.share_text(saved), "Share your result")
         if result == "copied":
             self.toast("Result copied. Paste it anywhere!")
         elif result is None:
@@ -1676,7 +1754,8 @@ class PuzzleGame(Widget):
         self.store.canvas.clear()
         self.modal_buttons.clear()
         if self.modal:
-            self.draw_modal()
+            with self.centered():
+                self.draw_modal()
 
     def draw_modal(self):
         layer, cv = self.store, self.store.canvas
@@ -1774,15 +1853,20 @@ class PuzzleGame(Widget):
             self.rrect(cv, 54, y + 14, 90, y + 50, 18, hx(icons[mid]))
             self.label(layer, m["name"][0], 72, y + 32, 18, (1, 1, 1, 1), bold=True)
             tag = m["tag"]
-            if mid == "daily" and self.daily_done == today:
-                tag = f"Done today in {self.daily_moves} moves. Beat it!"
+            locked = mid == "daily" and self.daily_done == today
+            if locked:
+                tag = f"Solved in {self.daily_moves} moves · new in {self.until_midnight()}"
+                for k in range(3):  # today's stars next to the name
+                    self.star(cv, 222 + k * 17, y + 22, 7, hx("#ffd166" if k < self.daily_stars else UI["star_off"]))
             self.label(layer, m["name"], 104, y + 22, 17, (1, 1, 1, 1), bold=True, left=True)
             self.label(layer, tag, 104, y + 44, 12, hx(UI["text_soft"]), left=True)
             if mid == "picture":  # pictures are chosen in the gallery
                 text, action = "Pick", lambda: self.switch_modal("gallery")
+            elif locked:
+                text, action = "Share", lambda: self.share_daily(saved=True)
             else:
                 text, action = "Play", lambda k=mid: self.play_mode(k)
-            self.make_button(layer, 352, y + 14, 430, y + 50, text, action,
+            self.make_button(layer, 352, y + 12, 430, y + 52, text, action,
                              *self.toggle_colors(True), size=15, into=self.modal_buttons)
         self.label(layer, "BOARD SIZE", DW / 2, 462, 12, hx(UI["text_muted"]), bold=True)
         bw = (400 - 24) / 4
@@ -1798,7 +1882,7 @@ class PuzzleGame(Widget):
         left = DW / 2 - (tw * len(toggles) + 8 * (len(toggles) - 1)) / 2
         for i, (name, on, action) in enumerate(toggles):
             x1 = left + i * (tw + 8)
-            self.make_button(layer, x1, 562, x1 + tw, 598, f"{name}: {'on' if on else 'off'}", action,
+            self.make_button(layer, x1, 558, x1 + tw, 600, f"{name}: {'on' if on else 'off'}", action,
                              *self.toggle_colors(on), size=15, into=self.modal_buttons)
 
     def draw_gallery(self):
@@ -1878,7 +1962,7 @@ class PuzzleGame(Widget):
         sy = y1 + ts + 46
         if key == PHOTO:
             if self.photo_texture:
-                btn = self.make_button(layer, x1 + 10, sy - 12, x2 - 10, sy + 12, "Edit",
+                btn = self.make_button(layer, x1 + 8, sy - 14, x2 - 8, sy + 14, "Edit",
                                        lambda: self.switch_modal("photo"),
                                        hx(UI["mint"]), hx(UI["mint_hi"]), size=12, into=self.modal_buttons)
                 self.modal_buttons.remove(btn)
@@ -2035,7 +2119,7 @@ class PuzzleGame(Widget):
         self.draw_preview(item, 50, y + 6, 52)
         self.label(layer, item["name"], 116, y + 22, 17, (1, 1, 1, 1), bold=True, left=True)
         self.label(layer, item["tag"], 116, y + 44, 12, hx(UI["text_soft"]), left=True)
-        x1, y1, x2, y2 = 342, y + 14, 430, y + 50
+        x1, y1, x2, y2 = 342, y + 12, 430, y + 52
         if equipped:
             self.label(layer, "Equipped", (x1 + x2) / 2, y + 32, 14, hx("#7fe0c0"), bold=True)
         elif self.owns(item["id"]):
@@ -2230,7 +2314,8 @@ class PuzzleGame(Widget):
         self.popup.canvas.clear()
         self.popup_buttons.clear()
         if self.popup_visible:
-            self.draw_popup()
+            with self.centered():
+                self.draw_popup()
 
     def draw_popup(self):
         layer, cv = self.popup, self.popup.canvas
@@ -2253,7 +2338,7 @@ class PuzzleGame(Widget):
             fill, border = ((UI["mint"], UI["mint_hi"]) if i < cur else (UI["today"], "#ffd166") if i == cur
                             else (UI["card"], UI["card_border"]))
             self.bordered(cv, x1, 266, x1 + bw, 340, 10, hx(fill), hx(border), 2 if i == cur else 1)
-            self.label(layer, f"Day {i + 1}", x1 + bw / 2, 280, 10, hx(UI["text"]), bold=True)
+            self.label(layer, f"Day {i + 1}", x1 + bw / 2, 280, 11, hx(UI["text"]), bold=True)
             self.coin_icon(cv, x1 + bw / 2, 302, 9)
             self.label(layer, amount, x1 + bw / 2, 325, 13, hx("#ffd166"), bold=True)
         self.coin_amount(layer, f"+{DAILY[cur]}", DW / 2, 378, 30)

@@ -7,6 +7,9 @@
 - Saves the full output to build-logs/NAME.log (CI uploads that folder when a build fails).
 - On failure, writes the likely error lines and the end of the log to the run's summary page
   ($GITHUB_STEP_SUMMARY), so the cause is visible without scrolling through tens of thousands of lines.
+- Redacts secrets: the values of environment variables whose names look secret (passwords, keystore, tokens)
+  are replaced with *** everywhere. Buildozer prints the whole environment when a build fails, and GitHub only
+  masks secrets in the live log, not in artifacts or files; the repo is public.
 Exits with the command's exit code.
 """
 import os
@@ -27,10 +30,27 @@ NOISE = re.compile(r"Werror|strerror|-Wno-error|error\.h|errors?\.(c|o|py)|check
                    r"|not resolved: config\.pxi", re.I)  # known-harmless lines that also appear in good builds
 
 
+SECRET_NAME = re.compile(r"PASSW|SECRET|TOKEN|KEYSTORE|KEYALIAS|API_KEY|PRIVATE", re.I)
+
+
+def secret_values():
+    """Values to scrub from every line, longest first (so a value containing another is fully hidden)."""
+    values = {v for k, v in os.environ.items() if SECRET_NAME.search(k) and len(v) >= 3}
+    return sorted(values, key=len, reverse=True)
+
+
+def redact(line, secrets):
+    for value in secrets:
+        if value in line:
+            line = line.replace(value, "***")
+    return line
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit("usage: ci_log.py NAME COMMAND [ARGS...]")
     name, cmd = sys.argv[1], sys.argv[2:]
+    secrets = secret_values()
     on_ci = os.environ.get("GITHUB_ACTIONS") == "true"
     os.makedirs("build-logs", exist_ok=True)
     tail, errors, grouped, title = deque(maxlen=80), deque(maxlen=25), False, None  # the cause is usually near the end
@@ -38,7 +58,7 @@ def main():
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1,
                                 text=True, encoding="utf-8", errors="replace")
         for raw in proc.stdout:
-            line = raw.rstrip("\n")
+            line = redact(raw.rstrip("\n"), secrets)  # before anything is printed or written
             plain = ANSI.sub("", line)
             log.write(plain + "\n")
             match = GROUP.search(plain) if on_ci else None

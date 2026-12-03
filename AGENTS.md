@@ -94,5 +94,12 @@ A cozy, pastel sliding tile puzzle (3×3 to 6×6) written in Python. The primary
 - Target API 36 and NDK 28c are set for Play's target-API and 16 KB page-size rules; CI runs `tools/check_16kb.sh` on every build.
 - Store art: `python tools/make_store_art.py` regenerates `store/screenshots/` and `store/feature-graphic.png` from the real game.
 
+## Backlog (owner's notes for further development, 2026-12-02)
+- **Dragging a tile moves only the tiles you drag.** A drag should move the tile it starts on (plus any tiles between it and the gap), not a whole row. Today a swipe ignores where it started and moves the single tile next to the gap in the swipe direction (`on_touch_up` → `move_dir`), while a tap moves the tapped tile and everything between it and the gap (`slide`). Confirm the exact behaviour wanted with the owner before changing it, and try it on a phone.
+- **Point new players to the Modes menu.** After their first one or two wins, nudge them toward Modes (for example a glow on the Modes button and a short toast) so they discover Daily, Picture, Time Rush and Move Limit. Show it once; no nagging.
+- **An exit button for the app.** Today the app closes with the back button pressed twice (`BACK_EXIT_WINDOW`). Android's guidelines discourage exit buttons, so a quiet option (e.g. in the Modes screen next to Sound/Haptics) fits better than one on the main screen. On Android, leaving should move the app to the background rather than kill it.
+- **Swipe between pages.** Swiping left/right should turn pages in the Store (pages and tabs), the Gallery and other paged modals, in addition to the `<` / `>` buttons.
+- **Auto-select bought items.** Store items already equip themselves when bought (`buy` → `equip`). Buying a Gallery picture doesn't select it yet; it should become the chosen picture (`picture_choice`) or offer to play it straight away.
+
 ## To-do (open issues from the security review)
 - **Editing the save:** anyone can edit `save.json` to give themselves coins. That's harmless because coins are never sold. Plus comes from Google Play, not the save (editing the cached `plus` flag only works until the next online start). Purchases aren't verified on a server; for a €2 non-consumable that's an accepted risk.

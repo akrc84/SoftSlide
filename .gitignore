@@ -28,3 +28,6 @@ build-logs/
 
 # Old art and other files kept locally, never committed
 archive/
+
+# Downloaded art originals (large; the cropped game pictures are in assets/pictures/)
+assets/Art/

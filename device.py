@@ -66,6 +66,18 @@ def vibrate(ms, strength=80):
         _vib["off"] = True
 
 
+# ---------- leaving the app ----------
+def move_to_background():
+    """Android: send the app to the background, like the home button. Returns False if that isn't possible."""
+    if not ANDROID:
+        return False
+    try:
+        from jnius import autoclass
+        return bool(autoclass("org.kivy.android.PythonActivity").mActivity.moveTaskToBack(True))
+    except Exception:
+        return False
+
+
 # ---------- sharing ----------
 def share_text(text, title="Share"):
     """Open the Android share sheet; on desktop copy to the clipboard.

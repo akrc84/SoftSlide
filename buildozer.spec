@@ -7,15 +7,18 @@ version = 1.0
 
 source.dir = .
 source.include_exts = py,png,wav,ttf
-source.exclude_dirs = bin, .buildozer, .github, .vscode, __pycache__, tools, tests, docs, store, SoftSlide, build-logs
+source.exclude_dirs = bin, .buildozer, .github, .vscode, __pycache__, tools, tests, docs, store, SoftSlide, build-logs, archive
 # The picture art source; the game loads the PNGs rendered from it (tools/make_pictures.py).
 source.exclude_patterns = pictures.py
 
 requirements = python3,kivy
 
 icon.filename = %(source.dir)s/assets/icon.png
-presplash.filename = %(source.dir)s/assets/icon.png
+# Loading screen (tools/make_presplash.py); the color must match the art's background.
+presplash.filename = %(source.dir)s/assets/presplash.png
 android.presplash_color = #2a1633
+# Same background for the Android 12+ start screen.
+android.add_resources = res/values-v31:values-v31
 
 orientation = portrait
 fullscreen = 0

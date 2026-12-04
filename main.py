@@ -1,6 +1,6 @@
 """Softslide - a pastel sliding tile puzzle for Android and desktop, built with Kivy.
 
-Controls: tap a tile (or a whole row/column) to slide it, or swipe anywhere.
+Controls: tap a tile (or a whole row/column) to slide it, drag a tile toward the gap, or swipe outside the tiles.
 Desktop extras: arrow keys / WASD, N or R = new game, 3-6 = board size, H = hint.
 Modes: Chill, Daily Puzzle, Picture, Time Rush and Move Limit.
 Solving boards earns coins to spend on cosmetics in the Store.
@@ -130,12 +130,15 @@ MODES = {
     "moves": dict(name="Move Limit", tag="Every move counts. 1.5x coins"),
 }
 MODE_MULT = {"timed": 1.5, "moves": 1.5}
-# Picture mode with numbers off: hold the board this long to peek at the numbers. Solving with numbers off
-# from the first move and without peeking multiplies the coins.
-PEEK_HOLD = 0.45
+# Picture mode: the Preview button shows the finished picture for PREVIEW_TIME seconds; holding the board for
+# PREVIEW_HOLD shows it until release. Solving with numbers off from the first move multiplies the coins.
+PREVIEW_TIME, PREVIEW_HOLD = 3.0, 0.45
 # First-time players: a 3x3 first board, a "how to play" card, and the best tile glowing (free) for
 # the first few moves. The daily treat waits until after the first win.
 GUIDED_MOVES = 3
+UNLOCKS_SHOWN = 6  # thumbnails of new unlocks in the win panel after a level-up
+MODES_TIP_WINS = 2  # after this many wins, point the player to the Modes menu (once)
+SWIPE_TILE, SWIPE_PAGE = 30, 50  # design units a finger must travel to slide a tile / turn a page
 GUIDE_MAX_N = 4  # the guide solves on the UI thread; bigger boards could stall a slow phone
 NO_NUMBERS_MULT = 1.25
 TIME_LIMIT = {3: 60, 4: 180, 5: 360, 6: 600}
@@ -147,25 +150,52 @@ BACK_EXIT_WINDOW = 2.0  # seconds: a second back press within this closes the ap
 
 # Picture gallery: display name, price and level per picture (price 0 = owned from the start).
 # Solving a picture for the first time adds it to the gallery and pays PICTURE_BONUS.
+# Ids are the PNG names in assets/pictures/ ("Artist_Title"): public-domain art, cropped from the
+# originals in assets/Art/. The artist is the part of the id before "_".
+KH, BP, OK, RE = "Katsushika Hokusai_", "Beatrix Potter_", "Ohara Koson_", "Pierre-Joseph Redoute_"
+KG, EB, JW, CL = "Kate Greenaway_", "Elsa Beskow_", "Jessie Willcox Smith_", "Carl Larsson_"
 GALLERY = {
-    "sunset_sea": dict(name="Sunset", price=0), "rings": dict(name="Dream Rings", price=0),
-    "planet": dict(name="Planet", price=0), "rainbow": dict(name="Rainbow", price=0),
-    "smiley": dict(name="Sunny", price=0), "mountains": dict(name="Peaks", price=150),
-    "moon": dict(name="Moon Nap", price=200), "hearts": dict(name="Hearts", price=250),
-    "blossom": dict(name="Blossom", price=300, level=2), "kitty": dict(name="Kitty", price=400, level=3),
-    "mushrooms": dict(name="Mushrooms", price=200), "rainy_window": dict(name="Rainy Café", price=250),
-    "seaside": dict(name="Seaside", price=300, level=2), "northern_lights": dict(name="Aurora", price=350, level=4),
-    # Softslide Plus: the "Cozy Café" pack (owned with Plus, never sold for coins)
-    "teacup": dict(name="Teacup", price=0, plus=True), "boba": dict(name="Bubble Tea", price=0, plus=True),
-    "bunny": dict(name="Bunny", price=0, plus=True), "cake": dict(name="Shortcake", price=0, plus=True),
-    "macarons": dict(name="Macarons", price=0, plus=True), "donut": dict(name="Donut", price=0, plus=True),
-    "plant": dict(name="Monstera", price=0, plus=True),
-    "happy_cloud": dict(name="Happy Cloud", price=0, plus=True),
+    # Free from the start
+    KH + "The Great Wave": dict(name="Great Wave", price=0),
+    BP + "Hedgehog": dict(name="Hedgehog", price=0),
+    OK + "Owl, Cherry Blossoms and Moon": dict(name="Owl & Moon", price=0),
+    RE + "Cabbage Rose": dict(name="Cabbage Rose", price=0),
+    KG + "The Garden Seat": dict(name="Garden Seat", price=0),
+    EB + "Flower Festival": dict(name="Flower Party", price=0),
+    # Level rewards: yours for free on reaching the level (never bought or saved, see available_pictures)
+    RE + "Crown Imperial": dict(name="Crown Lily", price=0, level=2, reward=True),
+    OK + "Pheasant on a Cherry Branch": dict(name="Pheasant", price=0, level=3, reward=True),
+    RE + "Musk Rose": dict(name="Musk Rose", price=0, level=4, reward=True),
+    JW + "Alice in Wonderland": dict(name="Alice", price=0, level=5, reward=True),
+    EB + "Sleep Little Willow": dict(name="Willow Dream", price=0, level=6, reward=True),
+    KG + "The Stick Fire": dict(name="Bonfire", price=0, level=7, reward=True),
+    CL + "Name Day at the Storehouse": dict(name="Name Day", price=0, level=8, reward=True),
+    BP + "Toads Tea Party": dict(name="Toad Tea", price=0, level=9, reward=True),
+    RE + "White Rose": dict(name="White Rose", price=0, level=10, reward=True),
+    OK + "Sumo Wrestling Toads": dict(name="Sumo Toads", price=0, level=11, reward=True),
+    JW + "Little Red Riding Hood": dict(name="Riding Hood", price=0, level=12, reward=True),
+    BP + "Guinea Pig at the Mirror": dict(name="Guinea Pig", price=0, level=13, reward=True),
+    # Softslide Plus: the "Garden Gallery" (owned with Plus, never sold for coins)
+    OK + "Irises": dict(name="Irises", price=0, plus=True),
+    BP + "Bunny and Carrots": dict(name="Bunny", price=0, plus=True),
+    CL + "Azalea": dict(name="Azalea", price=0, plus=True),
+    JW + "Among the Poppies": dict(name="Poppies", price=0, plus=True),
+    RE + "Bouquet": dict(name="Bouquet", price=0, plus=True),
+    KG + "The Cherry Woman": dict(name="Cherries", price=0, plus=True),
+    EB + "Christmas Gnome": dict(name="Winter Gnome", price=0, plus=True),
+    OK + "Heron and Full Moon": dict(name="Moon Heron", price=0, plus=True),
 }
+PICTURE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "pictures")
+# A picture without its PNG is left out of the game (the old generated art is kept outside the repo, in archive/).
+GALLERY = {p: info for p, info in GALLERY.items() if os.path.exists(os.path.join(PICTURE_DIR, p + ".png"))}
 GALLERY_PAGE = 12  # cards per gallery page (4 x 3)
 PICTURES = tuple(GALLERY)
+# Pictures that are bought with coins (or free from the start); the others come from Plus or levels.
+COIN_PICTURES = tuple(p for p, info in GALLERY.items() if not (info.get("plus") or info.get("reward")))
+# What Collector needs: every picture except Plus ones (an award must never require a purchase).
+COLLECTOR_PICTURES = tuple(p for p, info in GALLERY.items() if not info.get("plus"))
 # The art is drawn by pictures.py and rendered offline by tools/make_pictures.py into these PNGs.
-PICTURE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "pictures")
+PRESPLASH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "presplash.png")
 PIC_PX = 720  # picture PNG size (pictures.SIZE); divisible by 3, 4, 5 and 6
 PICTURE_BONUS = 30
 PHOTO, RANDOM = "photo", "random"  # special picture choices next to the GALLERY ids
@@ -239,7 +269,7 @@ ACHIEVEMENTS = [
          test=lambda g: g.wins >= 50),
     dict(id="collector", name="Collector", desc="Own every cosmetic", reward=0, unlocks="Crown Jewels set",
          test=lambda g: all(i in g.owned for i, item in ITEMS.items() if not (item.get("plus") or item.get("award")))
-         and all(p in g.owned_pictures for p, info in GALLERY.items() if not info.get("plus"))),
+         and all(p in g.available_pictures for p in COLLECTOR_PICTURES)),
 ]
 
 
@@ -526,16 +556,21 @@ class PuzzleGame(Widget):
         self.popup_visible, self.daily_day, self.popup_kind = False, 1, "daily"
         self.toasts, self.toast_text = [], ""
         self.game_id, self.hint_busy = 0, False
-        self.peek_event, self.peeking = None, False
+        self.preview_event, self.hold_event = None, None
+        self.previewing = self.holding = self.swallow_touch = False
         self.last_back = -BACK_EXIT_WINDOW
+        self.modes_glow, self.glow_color = False, None
         self.coins_shown, self.counter_event = float(self.coins), None
         self.lvl_shown, self.frac_shown = self.level, self.xp / xp_needed(self.level)
-        self.layers = [Widget() for _ in range(7)]
-        self.bg, self.tile_layer, self.fx, self.overlay, self.store, self.popup, self.toast_layer = self.layers
+        self.layers = [Widget() for _ in range(8)]
+        (self.bg, self.tile_layer, self.preview, self.fx, self.overlay, self.store, self.popup,
+         self.toast_layer) = self.layers
         for layer in self.layers:
             self.add_widget(layer)
         self.guide_left = 0
         if self.mode == "daily" and self.daily_locked():  # saved on the Daily, but today's is already solved
+            self.mode = "classic"
+        if self.mode == "picture" and not self.has_pictures():  # e.g. its pictures were taken out
             self.mode = "classic"
         if not self.tutorial_done:
             self.mode, self.n = "classic", 3  # a gentle first board
@@ -755,6 +790,9 @@ class PuzzleGame(Widget):
         self.overlay_buttons.clear()
         self.tiles.clear()
         self.xp_fill = None
+        if self.glow_color:
+            Animation.cancel_all(self.glow_color)
+            self.glow_color = None
         self.draw_background()
         self.draw_header()
         bw = (BOARD_SIZE - 48) / 5
@@ -770,10 +808,17 @@ class PuzzleGame(Widget):
                 self.label(self.bg, "Hint", x1 + bw / 2, 633, 16, (1, 1, 1, 1), bold=True)
                 self.coin_amount(self.bg, HINT_COST, x1 + bw / 2, 654, 12, color="#ffffff")
                 continue
+            if text == "Modes" and self.modes_glow:  # a softly pulsing ring until Modes is opened
+                self.glow_color = self.rrect(self.bg.canvas, x1 - 4, 612, x1 + bw + 4, 676, 20, hx("#ffd166"))
+                pulse = Animation(a=0.25, d=0.8, t="in_out_sine") + Animation(a=1, d=0.8, t="in_out_sine")
+                pulse.repeat = True
+                pulse.start(self.glow_color)
             self.make_button(self.bg, x1, 616, x1 + bw, 668, text, action, hx(UI[color]), hx(UI[color + "_hi"]),
                              size=16)
         self.draw_slots()
         self.draw_tiles()
+        if self.previewing:
+            self.draw_preview_picture()
         if self.overlay_visible:
             self.draw_overlay()
         with self.centered():
@@ -790,7 +835,7 @@ class PuzzleGame(Widget):
             return "Slide the glowing tile into the empty space"
         if not self.tutorial_done:
             return f"Put the tiles in order, 1 to {self.n * self.n - 1}, empty space last"
-        return "Tap a tile or swipe to slide" if TOUCH else "Click, swipe or use the arrow keys"
+        return "Tap or drag a tile to slide it" if TOUCH else "Click or drag a tile, or use the arrow keys"
 
     @property
     def theme(self):
@@ -819,9 +864,9 @@ class PuzzleGame(Widget):
         self.label(self.bg, TITLE, DW / 2, 36, 40, hx(UI["title"]), bold=True, title=True)
         if DEBUG:
             self.label(self.bg, "DEBUG", 12, 9, 10, hx("#ff5f5f"), bold=True, left=True)
-        if self.mode == "picture":  # numbers on/off for picture puzzles
-            self.make_button(self.bg, 20, 18, 104, 48, "Numbers", self.toggle_numbers,
-                             *self.toggle_colors(self.show_numbers), size=13)
+        if self.mode == "picture":  # show the finished picture for a few seconds
+            self.make_button(self.bg, 20, 18, 104, 48, "Preview", self.toggle_preview, hx(UI["primary"]),
+                             hx(UI["primary_hi"]), size=13)
         if self.plus:  # supporter heart; tapping it opens the thank-you screen
             sx, sy = self.pt(436, 34)
             with self.bg.canvas:
@@ -1010,7 +1055,8 @@ class PuzzleGame(Widget):
     @property
     def available_pictures(self):
         plus = {p for p in PICTURES if GALLERY[p].get("plus")} if self.plus else set()
-        return self.owned_pictures | plus
+        rewards = {p for p in PICTURES if GALLERY[p].get("reward") and self.level >= GALLERY[p]["level"]}
+        return self.owned_pictures | plus | rewards
 
     def open_plus(self):
         if self.modal:
@@ -1068,7 +1114,13 @@ class PuzzleGame(Widget):
             return PHOTO
         if choice in self.available_pictures:
             return choice
+        if not self.available_pictures:
+            return PHOTO
         return random.choice(sorted(self.available_pictures))
+
+    def has_pictures(self):
+        """Is there anything to play in Picture mode: a picture or the player's photo?"""
+        return bool(self.available_pictures) or getattr(self, "photo_texture", None) is not None
 
     def move_tile(self, v, r, c):
         tile = self.tiles[v]
@@ -1096,10 +1148,12 @@ class PuzzleGame(Widget):
         self.picture = self.choose_picture() if self.mode == "picture" else None
         self.moves, self.elapsed, self.started, self.reward = 0, 0.0, False, 0
         self.stars = self.stars_shown = self.level_bonus = self.hints_used = self.daily_bonus = 0
-        self.picture_bonus = 0
-        # The no-numbers bonus needs numbers off from the start and no peeking.
+        self.picture_bonus, self.level_unlocks = 0, []
+        # The no-numbers bonus needs numbers off from the start (previews are fine).
         self.numbers_seen = self.mode == "picture" and self.show_numbers
-        self.peeked = self.peeking = False
+        self.cancel_preview_timer()
+        self.cancel_hold()
+        self.previewing = self.holding = False
         self.won = self.lost = self.celebrated = self.overlay_visible = self.new_best = False
         self.game_id += 1
         self.plan, self.plan_board, self.hint_value = [], None, None
@@ -1112,7 +1166,13 @@ class PuzzleGame(Widget):
             self.mode, self.n = "classic", self.menu_n
             self.save()
         self.reset_state()
+        tip = not self.modes_tip_shown and self.wins >= MODES_TIP_WINS
+        if tip:
+            self.modes_tip_shown = self.modes_glow = True
+            self.save()
         self.rebuild()
+        if tip:
+            self.toast("New ways to play are waiting in Modes")
         for r, row in enumerate(self.grid):
             for c, v in enumerate(row):
                 if v:
@@ -1126,14 +1186,19 @@ class PuzzleGame(Widget):
         if mode == "daily" and self.daily_locked():
             self.toast(f"Today's puzzle is solved. A new one in {self.until_midnight()}")
             return
+        if mode == "picture" and not self.has_pictures():  # nothing to slice yet: ask for a photo
+            self.open_modal("gallery")
+            self.store_msg = "Add your own photo to play"
+            self.redraw_modal()
+            return
         self.mode = mode
         if mode != "daily":
             self.n = self.menu_n
         self.modal = None
         self.save()
         self.new_game()
-        if mode == "picture" and not self.show_numbers:
-            self.peek_tip()
+        if mode == "picture":
+            self.preview_tip()
 
     def guide_next(self):
         """Make the best next tile glow, like a hint but free (first-time players only)."""
@@ -1186,43 +1251,89 @@ class PuzzleGame(Widget):
                 self.rrect(cv, x, y, x + cell, y + cell, 8, hx(self.theme["slot"]))
                 continue
             layer.add_widget(Tile(i + 1, i / 8, skin, cell * self.u, self.u, pos=self.pt(x, y + cell)))
-        how = "Tap a tile next to the gap, or swipe" if TOUCH else "Click a tile next to the gap, or swipe"
+        how = "Tap a tile next to the gap, or drag it" if TOUCH else "Click a tile next to the gap, or drag it"
         self.label(layer, how, DW / 2, 424, 13, hx(UI["text_soft"]))
         self.make_button(layer, 160, 444, 320, 488, "Let's go", self.close_howto, hx(UI["primary"]),
                          hx(UI["primary_hi"]), size=20, into=self.popup_buttons)
 
     def numbers_visible(self):
-        return self.show_numbers or self.peeking or self.mode != "picture"
+        return self.show_numbers or self.mode != "picture"
 
     def no_numbers_bonus(self):
-        return self.mode == "picture" and not self.numbers_seen and not self.peeked
+        return self.mode == "picture" and not self.numbers_seen
 
     def toggle_numbers(self):
         self.show_numbers = not self.show_numbers
         if self.show_numbers and self.started:
             self.numbers_seen = True  # turned on mid-game: no bonus this board
         elif not self.show_numbers:
-            self.numbers_seen = self.started  # bonus only when off from the first move
-            self.peek_tip()
+            self.numbers_seen = self.numbers_seen and self.started  # bonus only when off from the first move
         self.save()
         self.rebuild()
 
-    def can_peek(self):
-        return (self.mode == "picture" and not self.show_numbers and not (self.won or self.lost)
+    # ---------- picture preview ----------
+    def can_preview(self):
+        return (self.mode == "picture" and not (self.won or self.lost)
                 and not (self.modal or self.popup_visible or self.overlay_visible))
 
-    def start_peek(self, *_):
-        self.peek_event = None
-        if self.can_peek():
-            self.peeking = self.peeked = True
-            for tile in self.tiles.values():
-                tile.set_numbers(True)
+    def toggle_preview(self):
+        (self.end_preview if self.previewing else self.start_preview)()
+
+    def start_preview(self, seconds=PREVIEW_TIME):
+        """Show the finished picture over the board. With seconds=None it stays until end_preview()."""
+        if not self.can_preview():
+            return
+        if self.picture_tiles() is None:
+            self.toast("This picture can't be shown")
+            return
+        self.cancel_preview_timer()
+        self.previewing = True
+        self.redraw_preview()
+        fade_in(self.preview)
+        if seconds:
+            self.preview_event = Clock.schedule_once(self.end_preview, seconds)
+
+    def end_preview(self, *_):
+        self.cancel_preview_timer()
+        if self.previewing:
+            self.previewing = False
+            fade_out(self.preview, self.redraw_preview, 0.2)
+
+    def cancel_preview_timer(self):
+        if self.preview_event:
+            self.preview_event.cancel()
+            self.preview_event = None
+
+    def cancel_hold(self):
+        if self.hold_event:
+            self.hold_event.cancel()
+            self.hold_event = None
+
+    def hold_preview(self, *_):
+        self.hold_event = None
+        self.start_preview(None)
+        if self.previewing:
+            self.holding = True
             self.feedback("tap")
 
-    def end_peek(self):
-        self.peeking = False
-        for tile in self.tiles.values():
-            tile.set_numbers(self.numbers_visible())
+    def redraw_preview(self):
+        self.preview.canvas.clear()
+        if self.previewing:
+            self.draw_preview_picture()
+
+    def draw_preview_picture(self):
+        key = (self.picture, "full")
+        if key not in self.picture_cache:
+            full = self.picture_cache.get(PHOTO) if self.picture == PHOTO else self.load_picture(self.picture)
+            if full is None:
+                return
+            self.picture_cache[key] = self.texture_from(full, PHOTO_PX if self.picture == PHOTO else PIC_PX)
+        x1, y1 = BOARD_X + PAD, BOARD_Y + PAD
+        x2, y2 = BOARD_X + BOARD_SIZE - PAD, BOARD_Y + BOARD_SIZE - PAD
+        # covers the whole board, so no tile edges show around the picture
+        self.rrect(self.preview.canvas, BOARD_X, BOARD_Y, BOARD_X + BOARD_SIZE, BOARD_Y + BOARD_SIZE, 18,
+                   hx(self.theme["panel"]))
+        self.rrect(self.preview.canvas, x1, y1, x2, y2, 14, (1, 1, 1, 1), texture=self.picture_cache[key])
 
     # ---------- Daily lock: one solve per day ----------
     def daily_locked(self):
@@ -1236,11 +1347,11 @@ class PuzzleGame(Widget):
         minutes = max(1, int(left.total_seconds() // 60))
         return f"{minutes // 60}h {minutes % 60}m" if minutes >= 60 else f"{minutes}m"
 
-    def peek_tip(self):
-        """Tell the player once how to see the numbers when they're hidden."""
-        if not self.peek_tip_shown:
-            self.peek_tip_shown = True
-            self.toast("Hold the board to peek at the numbers")
+    def preview_tip(self):
+        """Tell the player once how to see the finished picture."""
+        if not self.preview_tip_shown:
+            self.preview_tip_shown = True
+            self.toast("Tap Preview or hold the board to see it")
             self.save()
 
     def play_picture(self, choice):
@@ -1300,6 +1411,7 @@ class PuzzleGame(Widget):
         moved = self.slide(r, c)
         if not moved:
             return
+        self.end_preview()  # e.g. an arrow key during a preview
         self.track_plan(r, c, moved)
         self.feedback("slide")
         self.started = True
@@ -1352,14 +1464,39 @@ class PuzzleGame(Widget):
         self.reward = (round(REWARD[self.n] * mult) + (NEW_BEST_BONUS if self.new_best else 0)
                        + self.daily_bonus + self.picture_bonus)
         self.xp += 10 * self.n * self.stars
+        old_level = self.level
         while self.xp >= xp_needed(self.level):
             self.xp -= xp_needed(self.level)
             self.level += 1
-            self.level_bonus += 25 * self.level
+            self.level_bonus += 10 * self.level
+        self.level_unlocks = self.unlocked_between(old_level, self.level)
         self.coins += self.reward + self.level_bonus
         self.check_achievements()
         self.save()
         self.events.append(Clock.schedule_once(self.celebrate, ANIM_TIME + 0.06))
+
+    def unlocked_between(self, old, new):
+        """Ids that became available by going from level `old` to `new`: free pictures first, then things
+        that can now be bought."""
+        def fresh(info):
+            return old < info.get("level", 0) <= new
+        rewards = [p for p, info in GALLERY.items() if info.get("reward") and fresh(info)]
+        pics = [p for p, info in GALLERY.items() if info["price"] and fresh(info) and p not in self.owned_pictures]
+        items = [i for i, it in ITEMS.items() if it["price"] and fresh(it) and i not in self.owned]
+        return (rewards + pics + items)[:UNLOCKS_SHOWN]
+
+    def open_unlock(self, key):
+        """Tapping an unlock in the win panel: play a free picture, or go to where the item is sold."""
+        if GALLERY.get(key, {}).get("reward"):
+            self.menu_n = self.n
+            self.play_picture(key)
+        elif key in GALLERY:
+            self.open_modal("gallery")
+        else:
+            item = ITEMS[key]
+            ids = [i["id"] for i in SHOP[item["cat"]]]
+            self.store_tab, self.store_page = item["cat"], ids.index(key) // STORE_ROWS
+            self.open_modal("store")
 
     def lose(self, msg):
         self.lost, self.fail_msg = True, msg
@@ -1442,6 +1579,22 @@ class PuzzleGame(Widget):
         br, bc = self.blank
         dr, dc = DIRS[name]
         self.try_move(br + dr, bc + dc)
+
+    def drag(self, x, y, name):
+        """Swipe from design point (x, y). On a tile, only that tile and any between it and the gap move, and
+        only toward the gap. Starting on the gap or outside the board moves the tile next to the gap."""
+        if BOARD_X <= x <= BOARD_X + BOARD_SIZE and BOARD_Y <= y <= BOARD_Y + BOARD_SIZE:
+            step = self.cell + GAP
+            # the nearest cell, so a drag that starts in the thin space between tiles still counts
+            c, r = (max(0, min(self.n - 1, int((v + GAP / 2) // step)))
+                    for v in (x - BOARD_X - PAD, y - BOARD_Y - PAD))
+            br, bc = self.blank
+            if (r, c) != (br, bc):
+                dr, dc = DIRS[name]  # from the gap to the tile that this direction moves
+                if ((r > br) - (r < br), (c > bc) - (c < bc)) == (dr, dc):
+                    self.try_move(r, c)
+                return
+        self.move_dir(name)
 
     def tick(self, dt):
         if self.started and not (self.won or self.lost or self.modal or self.popup_visible):
@@ -1547,11 +1700,15 @@ class PuzzleGame(Widget):
             self.label(layer, "Tap to try again", cx, cy + 44, 16, hx("#ffd166"), bold=True)
             return
         share = self.mode == "daily"
-        bottom = cy + (172 if share else 124)
+        below = 80 if self.level_unlocks else 0  # room for the thumbnails of what a level-up unlocked
+        bottom = cy + (172 if share else 124) + below
+        if below:  # keep the taller panel centered on the board
+            shift = (bottom - cy - 124) / 2
+            cy, bottom = cy - shift, bottom - shift
         self.rrect(cv, cx - 160, cy - 118, cx + 160, bottom + 6, 24, hx(UI["shadow"]))
         self.bordered(cv, cx - 160, cy - 124, cx + 160, bottom, 24, hx(UI["overlay"]), hx(UI["accent"]))
         if share:
-            self.make_button(layer, cx - 80, cy + 120, cx + 80, cy + 158, "Share", self.share_daily,
+            self.make_button(layer, cx - 80, cy + 120 + below, cx + 80, cy + 158 + below, "Share", self.share_daily,
                              hx(UI["primary"]), hx(UI["primary_hi"]), size=17, into=self.overlay_buttons)
         for i in range(3):
             big = i == 1
@@ -1585,6 +1742,32 @@ class PuzzleGame(Widget):
         else:
             msg, col = "Flawless. Tap for another one", hx("#7fe0c0")
         self.label(layer, msg, cx, cy + 98, 16, col, bold=True)
+        if below:
+            self.draw_unlocks(cx, cy + 116)
+
+    def draw_unlocks(self, cx, y):
+        """A row of tappable thumbnails: what the level-up unlocked, with "Free!" or its price below."""
+        layer, cv, keys = self.overlay, self.overlay.canvas, self.level_unlocks
+        s, gap = (56, 14) if len(keys) <= 4 else (42, 9)
+        x = cx - (len(keys) * s + (len(keys) - 1) * gap) / 2
+        y += (56 - s) / 2
+        for key in keys:
+            info = GALLERY.get(key) or ITEMS[key]
+            free = info.get("reward")
+            tint = self.rrect(cv, x - 2, y - 2, x + s + 2, y + s + 2, 14, hx("#ffd166" if free else UI["card_border"]))
+            if key in GALLERY:
+                tex = self.thumb(key)
+                self.rrect(cv, x, y, x + s, y + s, 12, (1, 1, 1, 1) if tex else hx(UI["preview"]), texture=tex)
+            else:
+                self.draw_preview(info, x, y, s, layer)
+            if free:
+                self.label(layer, "Free!", x + s / 2, y + s + 14, 12, hx("#7fe0c0"), bold=True)
+            else:
+                self.coin_amount(layer, info["price"], x + s / 2, y + s + 14, 11)
+            self.overlay_buttons.append({"box": (x - 2, y - 2, x + s + 2, y + s + 22), "tint": tint, "label": None,
+                                         "action": lambda k=key: self.open_unlock(k),
+                                         "color": tuple(tint.rgba), "hover": (1, 1, 1, 1)})
+            x += s + gap
 
     def share_text(self, saved=False):
         """Daily share text for the board just solved, or (saved=True) today's stored result."""
@@ -1786,6 +1969,10 @@ class PuzzleGame(Widget):
 
     # ---------- modals: store, game modes, achievements ----------
     def open_modal(self, kind):
+        if kind == "modes" and (self.modes_glow or not self.modes_tip_shown):
+            self.modes_tip_shown, self.modes_glow = True, False  # found it: no tip needed (any more)
+            self.save()
+            self.rebuild()
         self.modal, self.store_msg, self.menu_n, self.gallery_page = kind, "", self.n, 0
         self.redraw_modal()
         fade_in(self.store, 0.18)
@@ -1837,6 +2024,35 @@ class PuzzleGame(Widget):
         self.store_page, self.store_msg = self.store_page + delta, ""
         self.redraw_modal()
 
+    def store_pages(self, tab):
+        return (len(SHOP[tab]) + STORE_ROWS - 1) // STORE_ROWS
+
+    def turn_page(self, delta):
+        """Swipe left/right in a paged menu. The Store carries on into the next or previous tab."""
+        old = self.store_tab, self.store_page, self.gallery_page
+        if self.modal == "store":
+            tabs = [cat for cat, _ in TABS]
+            page, tab = self.store_page + delta, tabs.index(self.store_tab)
+            if 0 <= page < self.store_pages(self.store_tab):
+                self.store_page = page
+            elif 0 <= tab + delta < len(tabs):
+                self.store_tab = tabs[tab + delta]
+                self.store_page = 0 if delta > 0 else self.store_pages(self.store_tab) - 1
+        elif self.modal == "gallery":
+            self.gallery_page = max(0, min(self.gallery_page + delta, self.gallery_pages - 1))
+        if old != (self.store_tab, self.store_page, self.gallery_page):
+            self.store_msg = ""
+            self.feedback("tap")
+            self.redraw_modal()
+
+    def leave_game(self):
+        """Close the game; on Android it moves to the background, like the home button."""
+        self.save()
+        if self.modal:
+            self.close_modal()
+        if not device.move_to_background():
+            App.get_running_app().stop()
+
     def set_menu_size(self, n):
         self.menu_n = n
         self.redraw_modal()
@@ -1886,7 +2102,7 @@ class PuzzleGame(Widget):
             self.make_button(layer, x1, 116, x1 + tw, 152, title, lambda c=cat: self.set_tab(c),
                              *self.toggle_colors(cat == self.store_tab), size=15, into=self.modal_buttons)
         items = SHOP[self.store_tab]
-        pages = (len(items) + STORE_ROWS - 1) // STORE_ROWS
+        pages = self.store_pages(self.store_tab)
         page = self.store_page = max(0, min(self.store_page, pages - 1))
         for i, item in enumerate(items[page * STORE_ROWS:(page + 1) * STORE_ROWS]):
             self.draw_store_row(item, 168 + i * 72)
@@ -1935,30 +2151,34 @@ class PuzzleGame(Widget):
             x1 = 40 + i * (bw + 8)
             self.make_button(layer, x1, 476, x1 + bw, 514, f"{n} × {n}", lambda k=n: self.set_menu_size(k),
                              *self.toggle_colors(n == self.menu_n), size=15, into=self.modal_buttons)
-        self.label(layer, "The Daily Puzzle is always 4 × 4", DW / 2, 534, 12, hx(UI["text_muted"]))
-        toggles = [("Sound", self.sound_on, self.toggle_sound)]
+        self.label(layer, "The Daily is always 4 × 4  ·  Numbers: shown on picture tiles", DW / 2, 534, 12, hx(UI["text_muted"]))
+        toggles = [("Sound", self.sound_on, self.toggle_sound), ("Numbers", self.show_numbers, self.toggle_numbers)]
         if device.ANDROID:
             toggles.append(("Haptics", self.haptics_on, self.toggle_haptics))
-        tw = (400 - 8 * (len(toggles) - 1)) / len(toggles) if len(toggles) > 1 else 180
-        left = DW / 2 - (tw * len(toggles) + 8 * (len(toggles) - 1)) / 2
+        tw = (400 - 8 * len(toggles)) / (len(toggles) + 1)  # the toggles and Exit share the row
+        self.make_button(layer, 440 - tw, 558, 440, 600, "Exit game", self.leave_game,
+                         *self.toggle_colors(False), size=13, into=self.modal_buttons)
         for i, (name, on, action) in enumerate(toggles):
-            x1 = left + i * (tw + 8)
+            x1 = 40 + i * (tw + 8)
             self.make_button(layer, x1, 558, x1 + tw, 600, f"{name}: {'on' if on else 'off'}", action,
-                             *self.toggle_colors(on), size=15, into=self.modal_buttons)
+                             *self.toggle_colors(on), size=13, into=self.modal_buttons)
 
     def draw_gallery(self):
         layer = self.store
         free = [p for p in PICTURES if not GALLERY[p].get("plus")]
-        pages = [[PHOTO, RANDOM] + free]
+        pages = [[PHOTO] + ([RANDOM] if PICTURES else []) + free]
         pages[0], extra = pages[0][:GALLERY_PAGE], pages[0][GALLERY_PAGE:]
         while extra:
             pages.append(extra[:GALLERY_PAGE])
             extra = extra[GALLERY_PAGE:]
-        pages.append([p for p in PICTURES if GALLERY[p].get("plus")])
+        plus_pics = [p for p in PICTURES if GALLERY[p].get("plus")]
+        if plus_pics:
+            pages.append(plus_pics)
+        self.gallery_pages = len(pages)
         page = self.gallery_page = max(0, min(self.gallery_page, len(pages) - 1))
-        plus_page = page == len(pages) - 1
+        plus_page = bool(plus_pics) and page == len(pages) - 1
         if plus_page:
-            self.label(layer, "Cozy Café  ·  Softslide Plus", 150, 92, 15, hx(UI["lilac_hi"]), bold=True)
+            self.label(layer, "Garden Gallery  ·  Plus", 150, 92, 15, hx(UI["lilac_hi"]), bold=True)
         else:
             solvable = self.available_pictures
             self.label(layer, f"{len(self.gallery & solvable)} / {len(solvable)} solved", 150, 92, 15,
@@ -1969,10 +2189,9 @@ class PuzzleGame(Widget):
             x1, y1 = 40 + (i % 4) * (cw + 10), 112 + (i // 4) * (ch + 10)
             self.draw_gallery_card(key, x1, y1, cw, ch)
         if plus_page and not self.plus:
-            self.label(layer, "Eight cozy pictures, part of Softslide Plus", DW / 2, 458, 14, hx(UI["text_soft"]))
-            self.make_button(layer, 150, 480, 330, 520, "See Plus", self.open_plus, hx(UI["lilac"]),
+            self.make_button(layer, 170, 588, 310, 618, "See Plus", self.open_plus, hx(UI["lilac"]),
                              hx(UI["lilac_hi"]), size=16, into=self.modal_buttons)
-        if self.store_msg:
+        elif self.store_msg:  # the See Plus button uses this spot
             self.label(layer, self.store_msg, DW / 2, 612, 14, hx("#ffd166"), bold=True)
         self.label(layer, f"{page + 1}/{len(pages)}", 140, 647, 13, hx(UI["text_soft"]), bold=True)
         if page > 0:
@@ -2002,7 +2221,7 @@ class PuzzleGame(Widget):
             action = lambda k=key: self.locked_picture(k)
         else:
             action = lambda k=key: self.buy_picture(k)
-        chosen = self.mode == "picture" and key == self.picture_choice
+        chosen = key == self.picture_choice
         if chosen:
             self.rrect(cv, x1 - 2, y1 - 2, x2 + 2, y2 + 2, 16, hx("#ffd166"))
         self.make_button(layer, x1, y1, x2, y2, "", action, hx(UI["card"]), hx(UI["tab_hi"]),
@@ -2048,14 +2267,19 @@ class PuzzleGame(Widget):
         """The Softslide Plus screen: what's included, the purchase button, and a thank-you once owned."""
         layer, cv = self.store, self.store.canvas
         self.label(layer, "Cozy extras that support a tiny indie game", DW / 2, 90, 14, hx(UI["text_soft"]))
-        sample = PHOTO if self.photo_source is not None else "sunset_sea"
-        rows = [("Cozy Café pack", "8 new pictures for your gallery", ["teacup", "boba", "macarons", "happy_cloud"]),
+        sample = PHOTO if self.photo_source is not None else next(iter(PICTURES), None)
+        rows = [("8 extra pictures", "Garden Gallery  ·  Koson, Potter & more", []),
                 ("4 photo styles", "Pastel · Dreamy · Vintage · Soft Mono",
                  [("style", st) for st in ("pastel", "dreamy", "vintage", "mono")]),
                 ("2 tile styles", "Opal Glow  ·  Cloud Nine", ["opal", "cloud"]),
                 ("2 backgrounds", "Peach Sorbet  ·  Starlit Café", ["sorbet", "cafe"]),
                 ("2 win effects", "Petal Shower  ·  Starlight", ["petals", "starlight"]),
                 ("Supporter heart", "A little heart on your main screen", [])]
+        plus_pics = [p for p in PICTURES if GALLERY[p].get("plus")]
+        if plus_pics:  # shown once Plus pictures are in the game (the old art was taken out)
+            rows[0] = (f"{len(plus_pics)} extra pictures", rows[0][1], plus_pics[:4])
+        else:
+            rows.pop(0)
         for i, (name, desc, previews) in enumerate(rows):
             y = 104 + i * 56
             self.bordered(cv, 40, y, 440, y + 50, 14, hx(UI["card"]), hx(UI["card_border"]), 1)
@@ -2146,15 +2370,18 @@ class PuzzleGame(Widget):
         else:
             self.coins -= price
             self.owned_pictures.add(key)
+            self.picture_choice = key  # a new picture is the one to play next
             self.feedback("coin")
             self.check_achievements()  # the last missing picture can complete Collector
-            self.store_msg = f"{GALLERY[key]['name']} added. Tap it to play!"
+            self.store_msg = f"{GALLERY[key]['name']} is yours and selected. Tap it to play!"
             self.save()
             self.update_hud()
         self.redraw_modal()
 
     def locked_picture(self, key):
-        self.store_msg = f"Reach level {GALLERY[key]['level']} to unlock {GALLERY[key]['name']}"
+        info = GALLERY[key]
+        self.store_msg = (f"{info['name']} is yours, free, at level {info['level']}" if info.get("reward")
+                          else f"Reach level {info['level']} to unlock {info['name']}")
         self.redraw_modal()
 
     def draw_awards(self):
@@ -2190,9 +2417,8 @@ class PuzzleGame(Widget):
     def collector_progress(self):
         """How many of the cosmetics the Collector achievement needs are owned: (have, total)."""
         items = [i for i, it in ITEMS.items() if not (it.get("plus") or it.get("award"))]
-        pics = [p for p, info in GALLERY.items() if not info.get("plus")]
-        have = sum(i in self.owned for i in items) + sum(p in self.owned_pictures for p in pics)
-        return have, len(items) + len(pics)
+        have = sum(i in self.owned for i in items) + sum(p in self.available_pictures for p in COLLECTOR_PICTURES)
+        return have, len(items) + len(COLLECTOR_PICTURES)
 
     def show_award_set(self, achievement):
         self.award_view = achievement
@@ -2280,8 +2506,9 @@ class PuzzleGame(Widget):
                              into=self.modal_buttons)
             self.coin_amount(layer, item["price"], (x1 + x2) / 2, (y1 + y2) / 2, 15)
 
-    def draw_preview(self, item, x, y, s):
-        layer, cv, u = self.store, self.store.canvas, self.u
+    def draw_preview(self, item, x, y, s, layer=None):
+        layer = layer or self.store
+        cv, u = layer.canvas, self.u
         if item["cat"] == "tiles":
             layer.add_widget(Tile(7, 0.45, item, s * u, u, pos=self.pt(x, y + s)))
             return
@@ -2349,40 +2576,44 @@ class PuzzleGame(Widget):
     def on_touch_down(self, touch):
         x, y = self.to_design(*touch.pos)
         self.set_pressed(self.button_at(x, y))
-        if self.peek_event:
-            self.peek_event.cancel()
-            self.peek_event = None
-        if self.pressed is None and self.can_peek() and self.cell_at(x, y) is not None:
-            self.peek_event = Clock.schedule_once(self.start_peek, PEEK_HOLD)
+        self.cancel_hold()
+        self.swallow_touch = self.previewing and self.pressed is None
+        if self.swallow_touch:  # a tap closes the preview and does nothing else
+            self.end_preview()
+        elif self.pressed is None and self.can_preview() and self.cell_at(x, y) is not None:
+            self.hold_event = Clock.schedule_once(self.hold_preview, PREVIEW_HOLD)
         return True
 
     def on_touch_move(self, touch):
-        if self.peek_event and max(abs(touch.x - touch.ox), abs(touch.y - touch.oy)) > 30 * self.u:
-            self.peek_event.cancel()  # it's a swipe, not a hold
-            self.peek_event = None
+        if max(abs(touch.x - touch.ox), abs(touch.y - touch.oy)) > SWIPE_TILE * self.u:
+            self.cancel_hold()  # it's a swipe
         return True
 
     def on_touch_up(self, touch):
-        if self.peek_event:
-            self.peek_event.cancel()
-            self.peek_event = None
-        if self.peeking:  # releasing a peek never moves a tile
-            self.end_peek()
+        self.cancel_hold()
+        if self.holding or self.swallow_touch:  # closing a preview never moves a tile
+            self.holding = self.swallow_touch = False
+            self.end_preview()
             self.set_pressed(None)
             return True
         pressed = self.pressed
         self.set_pressed(None)
+        dx, dy = touch.x - touch.ox, touch.y - touch.oy
+        if self.modal in ("store", "gallery") and not self.popup_visible:
+            if abs(dx) > SWIPE_PAGE * self.u and abs(dx) > 1.5 * abs(dy):
+                self.turn_page(1 if dx < 0 else -1)
+                return True  # a swipe never presses (or buys) what's under the finger
         if self.popup_visible or self.modal:
             btn = self.button_at(*self.to_design(*touch.pos))
             if btn and btn is pressed:
                 self.press(btn)
             return True
-        dx, dy = touch.x - touch.ox, touch.y - touch.oy
-        if max(abs(dx), abs(dy)) > 30 * self.u:
+        if max(abs(dx), abs(dy)) > SWIPE_TILE * self.u:
             if abs(dx) > abs(dy):
-                self.move_dir("right" if dx > 0 else "left")
+                name = "right" if dx > 0 else "left"
             else:
-                self.move_dir("up" if dy > 0 else "down")
+                name = "up" if dy > 0 else "down"
+            self.drag(*self.to_design(touch.ox, touch.oy), name)
             return True
         x, y = self.to_design(*touch.pos)
         btn = self.button_at(x, y)
@@ -2403,10 +2634,14 @@ class PuzzleGame(Widget):
             if key == 27:  # Esc / Android back closes the modal instead of quitting
                 self.close_modal()
             return True
+        if key == 27 and self.previewing:
+            self.end_preview()
+            return True
         if key == 27:  # Esc / Android back: ask for a second press so a stray tap doesn't close the game
             now = time.monotonic()
             if now - self.last_back < BACK_EXIT_WINDOW:
-                return False  # let Kivy close the app
+                self.leave_game()
+                return True
             self.last_back = now
             self.toast("Press back again to exit" if TOUCH else "Press Esc again to quit")
             return True
@@ -2417,6 +2652,8 @@ class PuzzleGame(Widget):
             self.new_game()
         elif k == "h":
             self.hint()
+        elif k == "p":
+            self.toggle_preview()
         elif k in ("3", "4", "5", "6"):
             self.menu_n = int(k)
             self.play_mode("classic" if self.mode == "daily" else self.mode)
@@ -2523,7 +2760,7 @@ class PuzzleGame(Widget):
         mode = mode if mode in MODES else "classic"
         n = field("n", int, 4)
         n = n if n in SIZES else 4
-        owned_pictures = ids("pictures", {p for p in PICTURES if not GALLERY[p].get("plus")})
+        owned_pictures = ids("pictures", COIN_PICTURES)
         gallery = ids("gallery", PICTURES)
         choice = field("picture_choice", str, RANDOM)
         choice = choice if choice in PICTURES or choice in (PHOTO, RANDOM) else RANDOM
@@ -2533,9 +2770,11 @@ class PuzzleGame(Widget):
         self.photo_style = style if style in PHOTO_STYLES else "original"
         self.sound_on = field("sound", bool, True)
         self.show_numbers = field("numbers", bool, False)  # picture tiles show no numbers unless switched on
-        self.peek_tip_shown = field("peek_tip", bool, False)
+        self.preview_tip_shown = field("preview_tip", bool, False)
         # Players who already have a win skip the first-time tutorial.
         self.tutorial_done = field("tutorial", bool, False) or field("wins", int, 0) > 0
+        # Anyone past the tip's win count when it was added has had time to find Modes.
+        self.modes_tip_shown = field("modes_tip", bool, field("wins", int, 0) > MODES_TIP_WINS)
         self.haptics_on = field("haptics", bool, True)
         # A valid save always has xp below the next level; a larger value would stall the level-up loop.
         progress["xp"] = min(progress["xp"], xp_needed(progress["level"]) - 1)
@@ -2546,8 +2785,7 @@ class PuzzleGame(Widget):
         self.owned = owned | {i for i, item in ITEMS.items()
                               if item["price"] == 0 and not (item.get("plus") or item.get("award"))}
         self.equipped = {**DEFAULTS, **{c: i for c, i in equipped.items() if self.owns(i)}}
-        self.owned_pictures = owned_pictures | {p for p in PICTURES
-                                                if GALLERY[p]["price"] == 0 and not GALLERY[p].get("plus")}
+        self.owned_pictures = owned_pictures | {p for p in COIN_PICTURES if GALLERY[p]["price"] == 0}
         self.gallery, self.picture_choice, self.photo_file = gallery, choice, photo
 
     def save(self):
@@ -2557,7 +2795,8 @@ class PuzzleGame(Widget):
                 "pictures": sorted(self.owned_pictures), "gallery": sorted(self.gallery),
                 "picture_choice": self.picture_choice, "photo": self.photo_file, "photo_style": self.photo_style,
                 "sound": self.sound_on, "haptics": self.haptics_on, "plus": self.plus, "numbers": self.show_numbers,
-                "tutorial": self.tutorial_done, "peek_tip": self.peek_tip_shown,
+                "tutorial": self.tutorial_done, "preview_tip": self.preview_tip_shown,
+                "modes_tip": self.modes_tip_shown,
                 **{k: getattr(self, k) for k in PROGRESS}}
         # Write to a temp file and swap it in, so a crash or kill mid-write can't corrupt the save.
         tmp = self.save_file + ".tmp"
@@ -2579,6 +2818,35 @@ class SlidePuzzleApp(App):
             self.title += " (debug)"
         name = "save_debug.json" if DEBUG else "save.json"
         return PuzzleGame(os.path.join(self.user_data_dir, name))
+
+    def on_start(self):
+        """Fade from the loading screen into the game instead of cutting."""
+        try:
+            tex = CoreImage(PRESPLASH, nocache=True).texture
+        except Exception:  # missing or unreadable: just start
+            return
+        splash, game = Widget(), self.root
+
+        def draw(*_):
+            splash.canvas.clear()
+            scale = min(game.width / tex.width, game.height / tex.height)
+            size = tex.width * scale, tex.height * scale
+            with splash.canvas:
+                Color(*hx(UI["bg"]))
+                Rectangle(pos=game.pos, size=game.size)
+                Color(1, 1, 1, 1)
+                Rectangle(texture=tex, size=size, pos=(game.center_x - size[0] / 2, game.center_y - size[1] / 2))
+
+        def finish(*_):
+            game.unbind(size=draw)
+            game.remove_widget(splash)
+
+        game.bind(size=draw)
+        draw()
+        game.add_widget(splash)
+        fade = Animation(opacity=0, d=0.45, t="in_out_sine")
+        fade.bind(on_complete=finish)
+        Clock.schedule_once(lambda dt: fade.start(splash), 0.2)  # after the slow first frames
 
     def on_pause(self):
         return True

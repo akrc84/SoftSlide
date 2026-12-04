@@ -15,7 +15,8 @@ import math
 SIZE = 720  # divisible by 3, 4, 5 and 6 so tiles slice evenly
 THUMB = 120  # gallery thumbnail size (SIZE / 6)
 # Strength of the soft-glow pass per picture (default 0.3); the already-hazy landscapes need less.
-DREAM = {"sunset_sea": 0.22, "mountains": 0.22, "planet": 0.26, "moon": 0.26, "northern_lights": 0.24, "rainy_window": 0.26}
+DREAM = {"sunset_sea": 0.22, "mountains": 0.22, "planet": 0.26, "moon": 0.26, "northern_lights": 0.24, "rainy_window": 0.26,
+         "wolf": 0.24, "owl": 0.24, "full_moon": 0.24, "bookshelf": 0.22, "autumn_tree": 0.24}
 
 
 # ---------- rendering ----------
@@ -1225,8 +1226,839 @@ def mushrooms():
     return px
 
 
+# ---------- helpers for the animals and cozy scenes ----------
+def _rot(u, v, cx, cy, rx, ry, deg):
+    """< 1 inside an ellipse rotated clockwise by deg."""
+    a = math.radians(deg)
+    dx, dy = u - cx, v - cy
+    return ((dx * math.cos(a) + dy * math.sin(a)) / rx) ** 2 + ((dy * math.cos(a) - dx * math.sin(a)) / ry) ** 2
+
+
+def _curve(points, steps=8):
+    """A closed smooth outline (Catmull-Rom) through the points, as a polygon."""
+    out, n = [], len(points)
+    for i in range(n):
+        p0, p1, p2, p3 = (points[(i + k) % n] for k in (-1, 0, 1, 2))
+        for s in range(steps):
+            t = s / steps
+            out.append(tuple(0.5 * (2 * p1[k] + (p2[k] - p0[k]) * t
+                                    + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t * t
+                                    + (3 * p1[k] - p0[k] - 3 * p2[k] + p3[k]) * t ** 3) for k in (0, 1)))
+    return out
+
+
+def _poly(points):
+    """A point-in-polygon test for a fixed outline."""
+    x0, x1 = min(p[0] for p in points), max(p[0] for p in points)
+    y0, y1 = min(p[1] for p in points), max(p[1] for p in points)
+    edges = list(zip(points, points[1:] + points[:1]))
+
+    def inside(u, v):
+        if not (x0 <= u <= x1 and y0 <= v <= y1):
+            return False
+        hit = False
+        for (ax, ay), (bx, by) in edges:
+            if (ay > v) != (by > v) and u < (bx - ax) * (v - ay) / (by - ay) + ax:
+                hit = not hit
+        return hit
+    return inside
+
+
+def _grow(points, k):
+    """Push an outline outwards by about k (for a border around it)."""
+    out, n = [], len(points)
+    area = sum(points[i][0] * points[(i + 1) % n][1] - points[(i + 1) % n][0] * points[i][1] for i in range(n))
+    sign = 1 if area > 0 else -1
+    for i in range(n):
+        dx, dy = points[(i + 1) % n][0] - points[i - 1][0], points[(i + 1) % n][1] - points[i - 1][1]
+        ln = math.hypot(dx, dy) or 1
+        out.append((points[i][0] + sign * dy / ln * k, points[i][1] - sign * dx / ln * k))
+    return out
+
+
+def _leaf(u, v, cx, cy, r, deg):
+    """True inside a pointed leaf."""
+    dx, dy = u - cx, v - cy
+    if dx * dx + dy * dy > r * r:
+        return False
+    a = math.radians(deg)
+    x, y = (dx * math.cos(a) + dy * math.sin(a)) / r, (dy * math.cos(a) - dx * math.sin(a)) / r
+    return abs(y) < 0.46 * (1 - x * x)
+
+
+def _cloud_bank(u, v, col, clouds, light, dark, rim):
+    for cx, cy, r in clouds:
+        d = math.hypot(u - cx, (v - cy) * 1.3)
+        if d < r:
+            col = _mix(light, dark, (v - cy + r * 0.8) / (r * 1.9))
+            if d > r - 0.01:
+                col = _mix(col, rim, 0.3)
+    return col
+
+
+def _eye(u, v, cx, cy, r, ink=(74, 48, 66)):
+    """The color of a round shiny eye, or None outside it."""
+    if _ellipse(u, v, cx, cy, r * 0.88, r) >= 1:
+        return None
+    if math.hypot(u - cx + r * 0.28, v - cy + r * 0.36) < r * 0.32:
+        return (255, 255, 255)
+    if math.hypot(u - cx - r * 0.3, v - cy - r * 0.4) < r * 0.15:
+        return _mix(ink, (255, 255, 255), 0.75)
+    return _mix(ink, (150, 100, 120), max(0.0, (v - cy) / r) * 0.6)
+
+
+# ---------- level rewards ----------
+def bunny_nap():
+    """A caramel bunny asleep on its paws in an evening meadow."""
+    ink, fur, deep, light = (128, 84, 82), (244, 208, 176), (222, 172, 142), (255, 242, 228)
+    flowers = [(0.07, 0.8, (255, 190, 210)), (0.16, 0.93, (255, 230, 150)), (0.36, 0.95, (226, 200, 255)),
+               (0.62, 0.955, (255, 255, 255)), (0.83, 0.93, (255, 190, 210)), (0.94, 0.81, (255, 230, 150))]
+
+    def px(u, v, x, y):
+        col = _dream(u, v, [(0, (190, 178, 236)), (0.5, (250, 204, 220)), (1, (255, 226, 200))], glow=(0.5, 0.4),
+                     glow_col=(255, 246, 220), glow_k=0.7, bokeh=12, bokeh_cols=((255, 240, 200), (255, 255, 255)),
+                     seed=33)
+        if math.hypot(u - 0.8, v - 0.2) < 0.085:
+            col = _mix((255, 250, 226), (255, 224, 190), (v - 0.11) * 5)
+        if v > 0.55 + 0.04 * math.sin(u * 6 + 1):
+            col = _mix((198, 190, 220), (176, 200, 190), (v - 0.5) * 4)
+        if v > 0.66 + 0.02 * math.sin(u * 9):
+            col = _mix((178, 214, 170), (128, 182, 146), (v - 0.66) * 3)
+            if abs(math.sin(u * 150 + math.sin(u * 17 + v * 9) * 3)) < 0.1:
+                col = _shade(col, 0.1)
+        if _ellipse(u, v, 0.5, 0.87, 0.4, 0.05) < 1:
+            col = _mix(col, (80, 120, 110), 0.4)
+        tail = math.hypot(u - 0.83, v - 0.64)
+        if tail < 0.075:
+            col = ink if tail > 0.065 else _mix((255, 252, 246), (240, 220, 210), (v - 0.58) * 6)
+        body = _ellipse(u, v, 0.53, 0.66, 0.315, 0.21)  # the round back behind the head
+        if body < 1.075:
+            col = ink if body > 1 else _mix(_shade(fur, 0.1), deep, (v - 0.45) * 2.2)
+        hip = _ellipse(u, v, 0.74, 0.74, 0.11, 0.115)
+        if hip < 1 and body < 1.0:
+            col = _mix(col, _shade(fur, 0.12), 0.6)
+        foot = _ellipse(u, v, 0.76, 0.85, 0.09, 0.035)
+        if foot < 1.2:
+            col = ink if foot > 1 else light
+        for s in (-1, 1):  # front paws under the chin
+            p = _ellipse(u, v, 0.42 + s * 0.115, 0.86, 0.095, 0.042)
+            if p < 1.18:
+                col = ink if p > 1 else light
+                if p < 1 and any(abs(u - 0.42 - s * 0.115 - k) < 0.004 and v > 0.868 for k in (-0.026, 0.026)):
+                    col = ink
+        for s in (-1, 1):  # long ears
+            e = _rot(u, v, 0.42 + s * 0.115, 0.4, 0.06, 0.175, s * 15)
+            if e < 1.17:
+                col = ink if e > 0.96 else _mix(_shade(fur, 0.2), fur, (v - 0.25) * 4)
+                if _rot(u, v, 0.42 + s * 0.117, 0.41, 0.03, 0.125, s * 15) < 1:
+                    col = (250, 190, 192)
+        ex, ey = (u - 0.42) / 0.235, (v - 0.665) / 0.195
+        head = abs(ex) ** 2.2 + abs(ey) ** 2.2
+        if head < 1.1:
+            col = ink
+        if head < 1:
+            col = _mix(_shade(fur, 0.22), fur, (v - 0.5) * 3.2)
+            if _ellipse(u, v, 0.42, 0.52, 0.04, 0.09) < 1:
+                col = _mix(col, light, 0.6)
+            if _ellipse(u, v, 0.42, 0.765, 0.105, 0.07) < 1:
+                col = light
+            for s in (-1, 1):
+                d = math.hypot(u - 0.42 - s * 0.11, v - 0.665)  # closed eyes with a lash
+                if 0.036 < d < 0.048 and v > 0.672:
+                    col = ink
+                if _seg(u, v, 0.42 + s * 0.15, 0.69, 0.42 + s * 0.167, 0.7) < 0.0045:
+                    col = ink
+                if _ellipse(u, v, 0.42 + s * 0.155, 0.745, 0.042, 0.025) < 1:
+                    col = _mix(col, (255, 150, 160), 0.6)
+                d = math.hypot(u - 0.42 - s * 0.02, v - 0.763)
+                if 0.015 < d < 0.024 and v > 0.763:
+                    col = ink
+            if _ellipse(u, v, 0.42, 0.745, 0.022, 0.015) < 1:
+                col = (236, 130, 146)
+        for fx, fy, fc in flowers:
+            if abs(u - fx) < 0.003 and fy < v < fy + 0.04:
+                col = (110, 160, 120)
+            for k in range(5):
+                a = k * 2 * math.pi / 5 + 0.3
+                if math.hypot(u - fx - math.cos(a) * 0.016, v - fy - math.sin(a) * 0.016) < 0.0125:
+                    col = fc
+            if math.hypot(u - fx, v - fy) < 0.009:
+                col = (255, 206, 110)
+        for hx, hy, r in ((0.19, 0.43, 0.02), (0.12, 0.33, 0.03), (0.2, 0.19, 0.042)):  # dreams drifting up
+            if heart_at(u, v, hx, hy, r):
+                col = _mix((255, 250, 250), (255, 176, 200), (v - hy + r) / (2 * r))
+        return col
+    return px
+
+
+def puppy():
+    """A happy puppy with one caramel eye patch and a bone on the collar."""
+    ink, fur, tan = (112, 74, 72), (255, 243, 228), (222, 166, 120)
+    paws = [(0.14, 0.17, 0.03), (0.85, 0.14, 0.034), (0.92, 0.6, 0.026), (0.08, 0.6, 0.026)]
+
+    def px(u, v, x, y):
+        col = _dream(u, v, [(0, (200, 224, 250)), (0.6, (236, 222, 248)), (1, (255, 226, 216))], glow=(0.5, 0.46),
+                     glow_col=(255, 248, 230), glow_k=0.65, seed=41)
+        for cx, cy, r in paws:  # faint paw prints
+            if _ellipse(u, v, cx, cy + r * 0.5, r, r * 0.8) < 1 or any(
+                    math.hypot(u - cx - k * r * 0.8, v - cy + r * (1.15 - abs(k) * 0.5)) < r * 0.3
+                    for k in (-1.2, -0.4, 0.4, 1.2)):
+                col = _mix(col, (255, 255, 255), 0.5)
+        rug = _ellipse(u, v, 0.5, 1.0, 0.56, 0.14)
+        if rug < 1:
+            col = (246, 190, 196) if 0.72 < rug < 0.86 else (255, 218, 214)
+        chest = _ellipse(u, v, 0.5, 0.96, 0.25, 0.25)
+        if chest < 1.07:
+            col = ink if chest > 1 else _mix(fur, (236, 210, 190), (v - 0.8) * 3)
+        for side in (-1, 1):
+            p = _ellipse(u, v, 0.5 + side * 0.14, 0.955, 0.085, 0.05)
+            if p < 1.2:
+                col = ink if p > 1 else _shade(fur, 0.2)
+                if p < 1 and any(abs(u - 0.5 - side * 0.14 - k) < 0.004 and v > 0.957 for k in (-0.028, 0.028)):
+                    col = ink
+        ex, ey = (u - 0.5) / 0.275, (v - 0.48) / 0.265
+        head = abs(ex) ** 2.3 + abs(ey) ** 2.2
+        if head < 1.11:
+            col = ink
+        if head < 1:
+            col = _mix(_shade(fur, 0.2), (246, 218, 196), max(0.0, ey) ** 2)
+            if _rot(u, v, 0.63, 0.42, 0.115, 0.15, 14) < 1:
+                col = _mix(_shade(tan, 0.15), tan, (v - 0.3) * 3)
+            if _ellipse(u, v, 0.5, 0.6, 0.15, 0.115) < 1:
+                col = _mix((255, 252, 246), (250, 232, 218), (v - 0.5) * 4)
+            for cx in (0.31, 0.69):
+                if _ellipse(u, v, cx, 0.575, 0.05, 0.032) < 1:
+                    col = _mix(col, (255, 150, 160), 0.55)
+            for cx in (0.385, 0.615):
+                c = _eye(u, v, cx, 0.47, 0.046, (70, 44, 50))
+                if c:
+                    col = c
+                d = math.hypot(u - cx, v - 0.41)
+                if 0.032 < d < 0.041 and v < 0.385:
+                    col = _mix(col, ink, 0.6)
+            if _ellipse(u, v, 0.5, 0.675, 0.042, 0.06) < 1 and v > 0.645:  # tongue
+                col = (255, 146, 162) if abs(u - 0.5) > 0.005 or v > 0.71 else (226, 108, 132)
+            for mx in (0.458, 0.542):
+                d = math.hypot(u - mx, v - 0.615)
+                if 0.036 < d < 0.047 and v > 0.612:
+                    col = ink
+            if abs(u - 0.5) < 0.0055 and 0.56 < v < 0.62:
+                col = ink
+            if _ellipse(u, v, 0.5, 0.55, 0.052, 0.036) < 1:
+                col = (92, 58, 64) if _ellipse(u, v, 0.485, 0.538, 0.018, 0.009) > 1 else (210, 180, 186)
+        for side in (-1, 1):  # floppy ears over the sides of the head
+            e = _rot(u, v, 0.5 + side * 0.285, 0.42, 0.095, 0.215, -side * 14)
+            if e < 1.12:
+                col = ink if e > 0.95 else _mix(_shade(tan, 0.1), (182, 122, 92), (v - 0.25) * 2.4)
+                if _rot(u, v, 0.5 + side * 0.31, 0.46, 0.04, 0.13, -side * 14) < 1:
+                    col = _shade(col, -0.07)
+        collar = 0.79 - 0.5 * (u - 0.5) ** 2
+        if abs(v - collar) < 0.02 and abs(u - 0.5) < 0.19:
+            col = (120, 176, 226) if v > collar - 0.008 else (160, 206, 246)
+        bone = _seg(u, v, 0.465, 0.845, 0.535, 0.845) < 0.014 or any(
+            math.hypot(u - a, v - b) < 0.017 for a in (0.462, 0.538) for b in (0.834, 0.856))
+        if bone:
+            col = _mix((255, 232, 150), (236, 180, 90), (v - 0.82) * 18)
+        return col
+    return px
+
+
+def pumpkins():
+    """A cozy autumn porch with three pastel pumpkins and fallen leaves."""
+    fruit = [(0.69, 0.665, 0.2, 0.155, (250, 236, 214), (214, 178, 160)),
+             (0.35, 0.69, 0.25, 0.2, (255, 184, 124), (222, 112, 88)),
+             (0.6, 0.815, 0.145, 0.105, (196, 214, 176), (134, 164, 138))]
+    leaves = [(0.12, 0.93, 0.045, 20, (236, 120, 90)), (0.28, 0.955, 0.04, -30, (246, 178, 96)),
+              (0.84, 0.91, 0.05, 160, (226, 104, 104)), (0.92, 0.85, 0.035, 60, (246, 190, 110)),
+              (0.46, 0.965, 0.035, 10, (206, 120, 130)), (0.2, 0.3, 0.032, 50, (240, 150, 100)),
+              (0.8, 0.28, 0.036, -40, (232, 120, 110)), (0.62, 0.4, 0.026, 30, (246, 190, 110)),
+              (0.08, 0.52, 0.03, -20, (226, 120, 120))]
+
+    def px(u, v, x, y):
+        col = _dream(u, v, [(0, (232, 190, 220)), (0.5, (255, 214, 196)), (1, (255, 228, 200))], glow=(0.45, 0.45),
+                     glow_col=(255, 246, 216), glow_k=0.75, bokeh=16, bokeh_cols=((255, 214, 150), (255, 190, 200)),
+                     seed=52, dusk=(180, 120, 160))
+        col = _fairy_lights(u, v, col, top=0.06, sag=0.08, seed=1)
+        col = _wood(u, v, col, 0.8, (206, 150, 126))
+        for cx, cy, rx, ry, a, b in fruit:
+            if _ellipse(u, v, cx + 0.015, cy + ry * 0.93, rx * 1.04, ry * 0.16) < 1:
+                col = _mix(col, (110, 60, 76), 0.4)
+            top = cy - ry * 0.9
+            stem = cx + 0.03 * math.sin((top - v) * 30) * (1 if cx < 0.5 else -1)
+            if top - ry * 0.42 < v < top + 0.03 and abs(u - stem) < 0.014 + max(0, v - top + 0.02) * 0.5:
+                col = _mix((166, 178, 126), (104, 122, 92), (u - stem + 0.02) * 22)
+            best = None
+            for k in (-3, 3, -2, 2, -1, 1, 0):  # overlapping ribs, the middle one in front
+                off = math.sin(k * 0.42)
+                w = rx * (0.36 - abs(k) * 0.022)
+                e = _ellipse(u, v, cx + off * rx * 0.7, cy, w, ry * (1 - abs(k) * 0.035))
+                if e < 1:
+                    best = (k, e, (u - cx - off * rx * 0.7) / w)
+            if best:
+                k, e, t = best
+                low = max(0.0, (v - cy + ry) / (2 * ry))
+                col = _mix(a, b, 0.1 + 0.42 * low + 0.1 * abs(k) * (1 if k > 0 else 0.6))
+                col = _mix(col, b, 0.6 * max(0.0, e - 0.5))
+                shine = _ellipse(t, (v - cy) / ry, -0.2, -0.35, 0.5, 0.5)
+                if shine < 1:
+                    col = _shade(col, 0.2 * (1 - shine))
+        for k in range(24):  # a curly vine
+            t = k / 23
+            if math.hypot(u - (0.36 + 0.13 * t), v - (0.49 - 0.03 * math.sin(t * 9))) < 0.0055:
+                col = (134, 156, 112)
+        if _leaf(u, v, 0.45, 0.5, 0.055, 25) or _leaf(u, v, 0.27, 0.5, 0.05, 160):
+            col = (150, 176, 126)
+        for cx, cy, r, deg, c in leaves:
+            if _leaf(u, v, cx, cy, r, deg):
+                a = math.radians(deg)
+                mid = abs((v - cy) * math.cos(a) - (u - cx) * math.sin(a))
+                col = _shade(c, 0.25) if mid < 0.0035 else _mix(_shade(c, 0.12), c, (u - cx + r) / (2 * r))
+        return col
+    return px
+
+
+def autumn_tree():
+    """A golden tree on a hill with a swing and drifting leaves."""
+    blobs = [(0.3, 0.36, 0.15, (238, 128, 104)), (0.7, 0.36, 0.15, (232, 112, 120)), (0.5, 0.22, 0.17, (255, 190, 110)),
+             (0.22, 0.46, 0.11, (246, 160, 104)), (0.79, 0.46, 0.11, (240, 138, 110)),
+             (0.4, 0.29, 0.14, (250, 168, 104)), (0.61, 0.28, 0.14, (255, 178, 120)), (0.5, 0.42, 0.14, (246, 148, 106)),
+             (0.36, 0.45, 0.1, (255, 190, 120)), (0.64, 0.46, 0.1, (255, 176, 130))]
+    falling = [(0.12, 0.62, 0.02, 30), (0.2, 0.74, 0.018, -40), (0.88, 0.6, 0.02, 70), (0.86, 0.72, 0.016, 10),
+               (0.34, 0.66, 0.016, 50), (0.94, 0.78, 0.018, -20), (0.06, 0.8, 0.018, 15), (0.08, 0.3, 0.016, 60),
+               (0.92, 0.28, 0.018, -50), (0.63, 0.68, 0.014, 20)]
+
+    def px(u, v, x, y):
+        col = _dream(u, v, [(0, (178, 178, 232)), (0.4, (244, 202, 222)), (0.75, (255, 224, 196))], glow=(0.5, 0.52),
+                     glow_col=(255, 244, 206), glow_r=0.7, glow_k=0.7, bokeh=10, bokeh_cols=((255, 226, 170),), seed=61)
+        if v > 0.64 + 0.05 * math.sin(u * 5 + 2):
+            col = _mix((226, 178, 204), (236, 190, 170), (v - 0.6) * 5)
+        if v > 0.73 + 0.03 * math.sin(u * 7):
+            col = _mix((232, 182, 140), (216, 156, 130), (v - 0.7) * 5)
+        hill = 0.8 + 0.35 * (u - 0.5) ** 2
+        if v > hill:
+            col = _mix((214, 190, 120), (168, 134, 104), (v - hill) * 3.6)
+            h = _hash(int(u * 60), int(v * 60))
+            if h % 4 == 0 and _leaf(u, v, (int(u * 60) + 0.5) / 60, (int(v * 60) + 0.5) / 60, 0.009, h % 180):
+                col = ((240, 128, 96), (255, 190, 110), (226, 108, 120))[h % 3]
+            if _ellipse(u, v, 0.5, 0.825, 0.24, 0.025) < 1:
+                col = _mix(col, (110, 70, 90), 0.35)
+        w = 0.034 + 0.2 * max(0.0, v - 0.7) ** 1.3 + 0.02 * max(0.0, 0.5 - v)
+        bark = (0.36 < v < 0.83 and abs(u - 0.5 - 0.012 * math.sin(v * 14)) < w) or any(
+            _seg(u, v, 0.5, b0, ex, ey) < 0.014 + 0.012 * max(0.0, 1 - abs(u - 0.5) * 6)
+            for b0, ex, ey in ((0.6, 0.33, 0.44), (0.56, 0.67, 0.42), (0.52, 0.44, 0.32)))
+        if bark:
+            col = _mix((166, 112, 110), (110, 70, 88), (u - 0.45) * 8)
+            if math.sin(u * 260 + math.sin(v * 40) * 2) > 0.8:
+                col = _shade(col, -0.1)
+        for sx in (0.71, 0.785):  # swing
+            if abs(u - sx) < 0.0028 and 0.45 < v < 0.71:
+                col = (136, 92, 92)
+        if 0.695 < u < 0.8 and 0.706 < v < 0.722:
+            col = _mix((214, 150, 120), (160, 104, 96), (v - 0.706) * 60)
+        for cx, cy, r, c in blobs:
+            d = math.hypot(u - cx, v - cy)
+            if d < r * (1 + 0.06 * math.sin(math.atan2(v - cy, u - cx) * 9 + cx * 30)):
+                lit = ((u - cx) * -0.5 + (v - cy) * 0.9) / r
+                col = _mix(_shade(c, 0.28), _mix(c, (176, 70, 110), 0.25), 0.5 + lit * 0.62)
+                g = 34
+                gx, gy = int(u * g), int(v * g)
+                h = _hash(gx + 7, gy + 3)
+                if h % 3 and _leaf(u, v, (gx + 0.35 + (h >> 5) % 30 / 100) / g, (gy + 0.35 + (h >> 9) % 30 / 100) / g,
+                                   0.012, h % 180):
+                    col = _shade(col, 0.22 if h % 2 else -0.08)
+        for cx, cy, r, deg in falling:
+            if _leaf(u, v, cx, cy, r, deg):
+                col = _mix((255, 190, 110), (232, 104, 104), (cx * 7) % 1)
+        return col
+    return px
+
+
+def dino():
+    """A wooden pull-along dinosaur toy with building blocks."""
+    ink = (70, 112, 112)
+    shape = _curve([(0.2, 0.36), (0.22, 0.28), (0.3, 0.245), (0.38, 0.27), (0.405, 0.35), (0.4, 0.45), (0.46, 0.5),
+                    (0.58, 0.47), (0.7, 0.5), (0.79, 0.58), (0.88, 0.585), (0.945, 0.53), (0.95, 0.56), (0.91, 0.65),
+                    (0.8, 0.69), (0.74, 0.7), (0.735, 0.78), (0.62, 0.78), (0.615, 0.72), (0.46, 0.72), (0.455, 0.78),
+                    (0.335, 0.78), (0.33, 0.69), (0.285, 0.58), (0.295, 0.45), (0.235, 0.42)])
+    inside, outer = _poly(shape), _poly(_grow(shape, 0.011))
+    spikes = [((0.39, 0.32), (0.455, 0.36), (0.39, 0.41)), ((0.39, 0.41), (0.472, 0.43), (0.43, 0.51)),
+              ((0.48, 0.51), (0.525, 0.415), (0.57, 0.49)), ((0.58, 0.49), (0.635, 0.405), (0.68, 0.51)),
+              ((0.69, 0.51), (0.755, 0.46), (0.77, 0.58))]
+    spots = [(0.52, 0.56, 0.038), (0.63, 0.6, 0.03), (0.4, 0.6, 0.026), (0.72, 0.58, 0.022), (0.55, 0.66, 0.02),
+             (0.34, 0.5, 0.018)]
+    blocks = [(0.80, 0.70, 0.13, (255, 190, 176), "s"), (0.84, 0.575, 0.125, (190, 200, 250), "h")]
+
+    def px(u, v, x, y):
+        col = _dream(u, v, [(0, (206, 222, 252)), (0.6, (248, 220, 238)), (1, (255, 232, 214))], glow=(0.5, 0.45),
+                     glow_col=(255, 250, 232), glow_k=0.6, seed=71)
+        for cx, cy, r in ((0.78, 0.2, 0.05), (0.84, 0.19, 0.065), (0.91, 0.21, 0.045)):
+            if math.hypot(u - cx, (v - cy) * 1.2) < r and v < 0.235:
+                col = _mix(col, (255, 255, 255), 0.75)
+        for sx, sy, sr in ((0.12, 0.14, 0.03), (0.56, 0.16, 0.024), (0.7, 0.32, 0.018)):
+            if _sparkle(u, v, sx, sy, sr):
+                col = (255, 255, 255)
+        col = _wood(u, v, col, 0.82, (226, 184, 158))
+        for bx, by, s, c, sym in blocks[:1]:
+            if bx < u < bx + s and by < v < by + s:
+                e = min(u - bx, bx + s - u, v - by, by + s - v)
+                col = _mix(_shade(c, 0.3), c, (v - by) / s) if e > 0.014 else _shade(c, -0.1)
+                if _sparkle(u, v, bx + s / 2, by + s / 2, 0.05):
+                    col = (255, 255, 255)
+        if _ellipse(u, v, 0.53, 0.893, 0.33, 0.026) < 1:
+            col = _mix(col, (110, 80, 110), 0.35)
+        if u < 0.32 and u > 0.04 and abs(v - (0.84 + 0.03 * math.sin(u * 22))) < 0.005:  # pull string
+            col = (236, 120, 150)
+        if math.hypot(u - 0.05, v - 0.866) < 0.03:
+            col = _mix((255, 170, 190), (226, 104, 140), (v - 0.836) * 14)
+        for a, b, c in spikes:
+            if _in_triangle(u, v, a, b, c):
+                col = _mix((255, 220, 150), (255, 170, 130), (v - 0.38) * 6)
+        if outer(u, v):
+            col = ink
+        if inside(u, v):
+            col = _mix((186, 236, 208), (116, 190, 176), (v - 0.25) * 1.9)
+            if _ellipse(u, v, 0.5, 0.74, 0.2, 0.09) < 1 and v < 0.73:
+                col = _mix(col, (255, 246, 216), 0.6)
+            for cx, cy, r in spots:
+                if math.hypot(u - cx, v - cy) < r:
+                    col = _mix((104, 186, 178), (90, 170, 170), (v - cy) / r)
+            if _ellipse(u, v, 0.28, 0.275, 0.05, 0.012) < 1:
+                col = _shade(col, 0.45)
+            c = _eye(u, v, 0.31, 0.325, 0.027)
+            if c:
+                col = c
+            if _ellipse(u, v, 0.35, 0.375, 0.024, 0.015) < 1:
+                col = _mix(col, (255, 150, 160), 0.7)
+            d = math.hypot(u - 0.262, v - 0.362)
+            if 0.028 < d < 0.037 and v > 0.375:
+                col = ink
+            if math.hypot(u - 0.225, v - 0.335) < 0.006:
+                col = ink
+        if 0.3 < u < 0.79 and 0.782 < v < 0.822:
+            col = _mix((255, 206, 150), (226, 150, 110), (v - 0.782) * 26)
+        for cx in (0.385, 0.695):
+            d = math.hypot(u - cx, v - 0.84)
+            if d < 0.06:
+                col = (206, 90, 124) if d > 0.051 else _mix((255, 170, 190), (236, 116, 150), (v - 0.79) * 10)
+                if d < 0.022:
+                    col = (255, 226, 160)
+                elif 0.03 < d < 0.034:
+                    col = (255, 206, 216)
+        return col
+    return px
+
+
+def wolf():
+    """A fluffy wolf cub in front of a big moon."""
+    ink, fur, deep, cream = (66, 56, 100), (166, 168, 206), (112, 110, 162), (248, 242, 250)
+    # a wide face with two tufts of cheek fur on each side
+    half = [(0.0, 0.29), (0.1, 0.285), (0.19, 0.31), (0.245, 0.39), (0.3, 0.475), (0.258, 0.5), (0.285, 0.565),
+            (0.225, 0.575), (0.2, 0.625), (0.12, 0.67), (0.0, 0.71)]
+    pts = [(0.5 + x, y) for x, y in half] + [(0.5 - x, y) for x, y in half[-2:0:-1]]
+    inside, outer = _poly(_curve(pts, 5)), _poly(_grow(_curve(pts, 5), 0.011))
+    ruff = [(0.5 + x, y) for x, y in ((0.0, 0.62), (0.15, 0.64), (0.22, 0.7), (0.19, 0.74), (0.215, 0.8), (0.17, 0.82),
+                                      (0.19, 0.9), (0.2, 1.05), (-0.2, 1.05), (-0.19, 0.9), (-0.17, 0.82),
+                                      (-0.215, 0.8), (-0.19, 0.74), (-0.22, 0.7), (-0.15, 0.64))]
+    body, body_rim = _poly(_curve(ruff, 5)), _poly(_grow(_curve(ruff, 5), 0.011))
+    bib = _poly([(0.38, 0.66), (0.62, 0.66), (0.605, 0.77), (0.575, 0.76), (0.56, 0.83), (0.53, 0.81), (0.5, 0.88),
+                 (0.47, 0.81), (0.44, 0.83), (0.425, 0.76), (0.395, 0.77)])
+    trees = [(0.04, 0.95, 0.5), (0.15, 0.97, 0.34), (0.96, 0.95, 0.54), (0.85, 0.97, 0.36)]
+
+    def px(u, v, x, y):
+        col = _ramp([(0, (44, 36, 98)), (0.5, (112, 86, 166)), (1, (226, 160, 198))], v)
+        col = _stars(u, v, col, seed=9, vmax=0.8)
+        for sx, sy, sr in ((0.1, 0.12, 0.03), (0.92, 0.16, 0.026), (0.12, 0.42, 0.018)):
+            if _sparkle(u, v, sx, sy, sr):
+                col = (255, 246, 226)
+        d = math.hypot(u - 0.5, v - 0.4)
+        if d < 0.5:
+            col = _mix(col, (255, 226, 220), 0.5 * (1 - d / 0.5) ** 2)
+        if d < 0.36:
+            col = _mix((255, 250, 232), (252, 222, 214), (v - 0.04) * 1.5)
+            for cx, cy, r in ((0.3, 0.17, 0.045), (0.5, 0.1, 0.03), (0.71, 0.2, 0.035), (0.2, 0.38, 0.03),
+                              (0.82, 0.42, 0.028)):
+                if math.hypot(u - cx, v - cy) < r:
+                    col = _mix(col, (238, 200, 206), 0.5)
+        for tx, ty, h in trees:
+            t = (v - (ty - h)) / h
+            if 0 < t < 1 and abs(u - tx) < (0.012 + 0.1 * t) * (0.55 + 0.45 * ((t * 5) % 1)):
+                col = _mix((92, 80, 146), (62, 52, 110), t)
+        if v > 0.9 + 0.012 * math.sin(u * 13):
+            col = _mix((238, 226, 246), (200, 182, 226), (v - 0.9) * 8)  # snow
+        if body_rim(u, v):
+            col = ink
+        if body(u, v):
+            col = _mix(fur, deep, (v - 0.62) * 2)
+            if bib(u, v):
+                col = _mix(cream, (224, 212, 236), (v - 0.66) * 3)
+        for s in (-1, 1):  # ears
+            a, b, c = (0.5 + s * 0.235, 0.4), (0.5 + s * 0.215, 0.135), (0.5 + s * 0.055, 0.31)
+            if _in_triangle(u, v, (a[0] + s * 0.015, a[1]), (b[0] + s * 0.005, b[1] - 0.025), (c[0] - s * 0.016, c[1])):
+                col = ink
+            if _in_triangle(u, v, a, b, c):
+                col = _mix(deep, fur, (v - 0.14) * 4)
+            if _in_triangle(u, v, (0.5 + s * 0.208, 0.36), (0.5 + s * 0.205, 0.205), (0.5 + s * 0.105, 0.32)):
+                col = (238, 190, 210)
+        if outer(u, v):
+            col = ink
+        if inside(u, v):
+            col = _mix(_shade(fur, 0.12), deep, max(0.0, (v - 0.3) * 1.1))
+            # pale mask: cheeks, muzzle and little brows around a dark forehead stripe
+            if any(_rot(u, v, 0.5 + s * 0.14, 0.565, 0.15, 0.085, s * -24) < 1 for s in (-1, 1)) or \
+                    _ellipse(u, v, 0.5, 0.62, 0.095, 0.095) < 1:
+                col = _mix(cream, (228, 216, 238), (v - 0.5) * 2.6)
+            for s in (-1, 1):
+                if _rot(u, v, 0.5 + s * 0.11, 0.395, 0.038, 0.022, s * 24) < 1:
+                    col = cream
+            if v < 0.54 and abs(u - 0.5) < 0.05 - 0.16 * abs(v - 0.36):
+                col = _mix(col, (92, 90, 144), 0.6)
+            for s in (-1, 1):
+                cx = 0.5 + s * 0.115
+                c = _eye(u, v, cx, 0.475, 0.042, (58, 46, 84))
+                if c:
+                    col = c
+                if _ellipse(u, v, 0.5 + s * 0.175, 0.56, 0.036, 0.022) < 1:
+                    col = _mix(col, (255, 160, 180), 0.6)
+                d = math.hypot(u - 0.5 - s * 0.022, v - 0.645)
+                if 0.016 < d < 0.025 and v > 0.645:
+                    col = ink
+            if _ellipse(u, v, 0.5, 0.61, 0.038, 0.027) < 1:
+                col = (62, 50, 84) if _ellipse(u, v, 0.49, 0.602, 0.013, 0.007) > 1 else (200, 190, 216)
+            if abs(u - 0.5) < 0.0045 and 0.63 < v < 0.65:
+                col = ink
+        for cx, cy, r in ((0.16, 0.6, 0.008), (0.3, 0.8, 0.007), (0.72, 0.86, 0.008), (0.88, 0.62, 0.007),
+                          (0.08, 0.76, 0.007), (0.78, 0.7, 0.006), (0.22, 0.28, 0.006)):  # snowflakes
+            if math.hypot(u - cx, v - cy) < r:
+                col = (255, 255, 255)
+        return col
+    return px
+
+
+# ---------- Softslide Plus: Storybook ----------
+def fox():
+    """A little fox wrapped in its tail among ferns."""
+    ink, fur, deep, cream = (120, 62, 62), (255, 168, 108), (226, 112, 84), (255, 246, 234)
+    face = _curve([(0.27, 0.36), (0.36, 0.3), (0.5, 0.315), (0.64, 0.3), (0.73, 0.36), (0.765, 0.47), (0.7, 0.57),
+                   (0.59, 0.65), (0.5, 0.69), (0.41, 0.65), (0.3, 0.57), (0.235, 0.47)])
+    inside, outer = _poly(face), _poly(_grow(face, 0.011))
+    leaves = [(0.08, 0.3, 0.03, 30), (0.9, 0.24, 0.034, -40), (0.88, 0.5, 0.024, 60), (0.12, 0.56, 0.026, 100)]
+
+    def px(u, v, x, y):
+        col = _dream(u, v, [(0, (206, 196, 240)), (0.5, (255, 214, 206)), (1, (250, 206, 176))], glow=(0.5, 0.4),
+                     glow_col=(255, 248, 222), glow_k=0.7, bokeh=14, bokeh_cols=((255, 230, 170), (255, 255, 255)),
+                     seed=83)
+        for tx, w in ((0.07, 0.035), (0.2, 0.02), (0.82, 0.024), (0.95, 0.04)):  # hazy birches
+            if abs(u - tx - 0.006 * math.sin(v * 9)) < w:
+                col = _mix(col, (255, 240, 240), 0.45)
+                if math.sin(v * 57 + tx * 90) > 0.93 and u > tx:
+                    col = _mix(col, (170, 130, 160), 0.4)
+        if v > 0.84 + 0.015 * math.sin(u * 14):
+            col = _mix((224, 176, 130), (190, 136, 116), (v - 0.84) * 5)
+        for k in range(8):  # ferns
+            side, i = (1 if k < 4 else -1), k % 4
+            bx, a = 0.5 + side * 0.4, math.radians(-90 + side * (i * 24 - 36))
+            t = (u - bx) * math.cos(a) + (v - 0.96) * math.sin(a)
+            w = abs((v - 0.96) * math.cos(a) - (u - bx) * math.sin(a))
+            if 0 < t < 0.26 and w < (0.04 * (1 - t / 0.26)) * (0.45 + 0.55 * abs(math.sin(t * 90))):
+                col = _mix((150, 190, 140), (186, 214, 160), t * 4)
+        if _ellipse(u, v, 0.5, 0.94, 0.36, 0.035) < 1:
+            col = _mix(col, (120, 70, 80), 0.35)
+        body = _ellipse(u, v, 0.5, 0.79, 0.2, 0.17)
+        if body < 1.1:
+            col = ink if body > 1 else _mix(fur, deep, (v - 0.6) * 2.6)
+            if _ellipse(u, v, 0.5, 0.75, 0.1, 0.14) < 1:
+                col = cream
+        tail = _rot(u, v, 0.58, 0.86, 0.28, 0.09, -8)
+        if tail < 1.13:
+            col = ink if tail > 0.97 else _mix(_shade(fur, 0.1), deep, (v - 0.76) * 5)
+            if tail < 0.97 and u < 0.45 + 0.018 * math.sin(v * 120):
+                col = _mix(cream, (240, 214, 200), (v - 0.8) * 6)
+        for side in (-1, 1):
+            a, b, c = (0.5 + side * 0.25, 0.42), (0.5 + side * 0.235, 0.12), (0.5 + side * 0.06, 0.34)
+            if _in_triangle(u, v, (a[0] + side * 0.014, a[1]), (b[0] + side * 0.006, b[1] - 0.025),
+                            (c[0] - side * 0.016, c[1])):
+                col = ink
+            if _in_triangle(u, v, a, b, c):
+                col = (104, 60, 66) if v < 0.19 else _mix(fur, deep, (v - 0.18) * 1.5)
+            if _in_triangle(u, v, (0.5 + side * 0.225, 0.37), (0.5 + side * 0.222, 0.2), (0.5 + side * 0.11, 0.335)):
+                col = (255, 206, 200)
+        if outer(u, v):
+            col = ink
+        if inside(u, v):
+            col = _mix(_shade(fur, 0.16), deep, max(0.0, (v - 0.32) * 1.5))
+            if any(_rot(u, v, 0.5 + s * 0.155, 0.575, 0.15, 0.085, s * -30) < 1 for s in (-1, 1)) or \
+                    _ellipse(u, v, 0.5, 0.63, 0.075, 0.08) < 1:
+                col = _mix(cream, (250, 226, 210), (v - 0.5) * 3)
+            if _ellipse(u, v, 0.5, 0.4, 0.03, 0.1) < 1:
+                col = _mix(col, (255, 210, 160), 0.7)
+            for cx in (0.38, 0.62):
+                c = _eye(u, v, cx, 0.48, 0.04, (80, 44, 52))
+                if c:
+                    col = c
+            for s in (-1, 1):
+                if _ellipse(u, v, 0.5 + s * 0.175, 0.56, 0.036, 0.022) < 1:
+                    col = _mix(col, (255, 140, 140), 0.55)
+                d = math.hypot(u - 0.5 - s * 0.018, v - 0.648)
+                if 0.013 < d < 0.02 and v > 0.65:
+                    col = ink
+            if _ellipse(u, v, 0.5, 0.62, 0.032, 0.024) < 1:
+                col = (90, 52, 62) if _ellipse(u, v, 0.492, 0.613, 0.011, 0.006) > 1 else (214, 180, 186)
+        for cx, cy, r, deg in leaves:
+            if _leaf(u, v, cx, cy, r, deg):
+                col = _mix((255, 190, 120), (236, 120, 100), (cx * 5) % 1)
+        return col
+    return px
+
+
+def owl():
+    """A sleepy lilac owl on a blossoming branch at night."""
+    ink, plum, lilac, cream = (74, 52, 104), (126, 100, 170), (188, 164, 222), (255, 240, 226)
+
+    def px(u, v, x, y):
+        col = _ramp([(0, (46, 40, 104)), (0.6, (120, 96, 172)), (1, (214, 164, 206))], v)
+        col = _stars(u, v, col, seed=14, vmax=0.85)
+        d = math.hypot(u - 0.5, v - 0.46)
+        if d < 0.5:
+            col = _mix(col, (255, 226, 214), 0.6 * (1 - d / 0.5) ** 1.5)
+        if math.hypot(u - 0.86, v - 0.16) < 0.08 and math.hypot(u - 0.89, v - 0.14) > 0.067:
+            col = (255, 240, 200)
+        for sx, sy, sr in ((0.14, 0.2, 0.032), (0.14, 0.5, 0.02), (0.88, 0.42, 0.024)):
+            if _sparkle(u, v, sx, sy, sr):
+                col = (255, 248, 226)
+        branch = 0.85 + 0.02 * math.sin(u * 5 + 1)
+        if abs(v - branch) < 0.028 - 0.006 * u + 0.003 * math.sin(u * 60):
+            col = _mix((150, 110, 136), (92, 62, 100), (v - branch + 0.03) * 16)
+        for lx, ly, r, deg in ((0.12, 0.8, 0.05, -50), (0.2, 0.91, 0.045, 60), (0.84, 0.79, 0.05, -120),
+                               (0.92, 0.89, 0.045, 130), (0.05, 0.89, 0.04, 80)):
+            if _leaf(u, v, lx, ly, r, deg):
+                col = _mix((150, 190, 176), (110, 150, 160), (u - lx + r) / (2 * r))
+        for s in (-1, 1):
+            if _in_triangle(u, v, (0.5 + s * 0.23, 0.38), (0.5 + s * 0.235, 0.165), (0.5 + s * 0.06, 0.3)):
+                col = ink
+            if _in_triangle(u, v, (0.5 + s * 0.213, 0.38), (0.5 + s * 0.222, 0.195), (0.5 + s * 0.085, 0.3)):
+                col = plum
+        body = abs((u - 0.5) / 0.255) ** 2.35 + abs((v - 0.545) / 0.295) ** 2.35
+        if body < 1.1:
+            col = ink
+        if body < 1:
+            col = _mix(lilac, plum, (v - 0.25) * 1.5)
+            if _ellipse(u, v, 0.5, 0.7, 0.165, 0.17) < 1:
+                col = _mix(cream, (240, 206, 214), (v - 0.55) * 3)
+                row = int((v - 0.5) / 0.052)  # scalloped feathers
+                half = 0.5 * (row % 2)
+                cx = (math.floor(u / 0.062 + half) + 0.5 - half) * 0.062
+                dd = math.hypot(u - cx, v - 0.5 - row * 0.052)
+                if 0.026 < dd < 0.033 and v - 0.5 - row * 0.052 > 0.004:
+                    col = _mix(col, (196, 150, 186), 0.75)
+            for s in (-1, 1):  # wings
+                w = _rot(u, v, 0.5 + s * 0.225, 0.64, 0.07, 0.17, s * 8)
+                if w < 1:
+                    col = _mix(plum, (92, 70, 140), (v - 0.5) * 3) if w < 0.86 else ink
+                    if w < 0.86 and math.sin(v * 95 + abs(u - 0.5) * 60) > 0.75:
+                        col = _shade(col, 0.16)
+        for s in (-1, 1):  # face discs and eyes
+            cx = 0.5 + s * 0.112
+            disc = math.hypot(u - cx, v - 0.445)
+            if disc < 0.127:
+                col = _mix(cream, (250, 220, 220), disc * 6)
+                if disc > 0.118:
+                    col = (206, 170, 206)
+                elif abs(math.sin(math.atan2(v - 0.445, u - cx) * 14)) < 0.13 and disc > 0.092:
+                    col = (228, 196, 214)
+            if disc < 0.082:
+                col = ink
+            if disc < 0.074:
+                col = _mix((255, 224, 140), (250, 176, 100), (v - 0.37) * 6)
+            c = _eye(u, v, cx, 0.452, 0.05, (54, 34, 70))
+            if c:
+                col = c
+            lid = 0.388 + 3 * (u - cx) ** 2
+            if disc < 0.082 and v < lid:  # heavy eyelids
+                col = ink if v > lid - 0.008 else _mix(lilac, plum, 0.35)
+            if _ellipse(u, v, 0.5 + s * 0.17, 0.565, 0.034, 0.02) < 1:
+                col = _mix(col, (255, 150, 180), 0.6)
+        if _in_triangle(u, v, (0.463, 0.498), (0.537, 0.498), (0.5, 0.572)):
+            col = _mix((255, 206, 120), (240, 150, 90), (u - 0.46) * 12)
+        for s in (-1, 1):
+            for k in (-1, 0, 1):
+                if _ellipse(u, v, 0.5 + s * 0.09 + k * 0.028, 0.838, 0.016, 0.032) < 1:
+                    col = _mix((255, 206, 130), (236, 150, 100), (v - 0.8) * 14)
+        for fx, fy, r in ((0.3, 0.84, 0.024), (0.74, 0.87, 0.026), (0.08, 0.84, 0.02), (0.66, 0.895, 0.018)):
+            for k in range(5):
+                a = k * 2 * math.pi / 5
+                if math.hypot(u - fx - math.cos(a) * r, v - fy - math.sin(a) * r) < r * 0.78:
+                    col = _mix((255, 206, 222), (255, 170, 200), abs(math.cos(a)))
+            if math.hypot(u - fx, v - fy) < r * 0.5:
+                col = (255, 230, 150)
+        return col
+    return px
+
+
+def _noise(x, y, seed=0):
+    """Smooth value noise, 0..1."""
+    xi, yi = math.floor(x), math.floor(y)
+    fx, fy = x - xi, y - yi
+    fx, fy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+
+    def h(a, b):
+        return (_hash(a + seed * 101, b - seed * 57) >> 7) % 1000 / 1000
+    top = h(xi, yi) + (h(xi + 1, yi) - h(xi, yi)) * fx
+    low = h(xi, yi + 1) + (h(xi + 1, yi + 1) - h(xi, yi + 1)) * fx
+    return top + (low - top) * fy
+
+
+def full_moon():
+    """A luminous full moon over a quiet sea."""
+    cx, cy, r = 0.5, 0.37, 0.235
+    seas = [(0.43, 0.29, 0.075), (0.52, 0.3, 0.06), (0.58, 0.36, 0.06), (0.39, 0.4, 0.07), (0.46, 0.46, 0.05),
+            (0.6, 0.27, 0.03)]
+    craters = [(0.5, 0.54, 0.016), (0.56, 0.49, 0.011), (0.35, 0.34, 0.01), (0.64, 0.44, 0.012), (0.42, 0.52, 0.009)]
+    banks = [(0.02, 0.6, 0.13, 0.03), (0.2, 0.63, 0.17, 0.025), (0.86, 0.58, 0.18, 0.03), (0.98, 0.62, 0.15, 0.03),
+             (0.72, 0.645, 0.15, 0.02), (0.36, 0.5, 0.16, 0.012), (0.78, 0.46, 0.14, 0.01)]
+
+    def px(u, v, x, y):
+        sky = [(0, (30, 28, 84)), (0.4, (78, 64, 148)), (0.68, (204, 144, 194))]
+        if v < 0.68:
+            col = _stars(u, v, _ramp(sky, v), seed=31, vmax=0.6)
+            for sx, sy, sr in ((0.12, 0.15, 0.03), (0.88, 0.12, 0.026), (0.85, 0.34, 0.018)):
+                if _sparkle(u, v, sx, sy, sr):
+                    col = (255, 248, 226)
+            d = math.hypot(u - cx, v - cy)
+            if d < 0.5:
+                col = _mix(col, (255, 228, 214), 0.7 * (1 - d / 0.5) ** 2)
+            if d < r:
+                col = _mix((255, 252, 238), (250, 228, 216), (u - cx + v - cy + r) / (2 * r))
+                dark = 0.0  # the moon's "seas": soft patches with ragged edges
+                wob = (_noise(u * 22, v * 22, 3) - 0.5) * 0.05 + (_noise(u * 60, v * 60, 5) - 0.5) * 0.015
+                for mx, my, mr in seas:
+                    dark = max(dark, min(1.0, (mr - math.hypot(u - mx, v - my) + wob) / 0.025))
+                col = _mix(col, (206, 186, 208), 0.62 * max(0.0, dark))
+                col = _shade(col, (_noise(u * 45, v * 45, 8) - 0.5) * 0.08)
+                for mx, my, mr in craters:
+                    q = math.hypot(u - mx, v - my)
+                    if q < mr:
+                        col = _mix(col, (214, 194, 208), 0.5 * (1 - q / mr))
+                col = _mix(col, (236, 196, 210), 0.5 * max(0.0, d / r - 0.75) * 4 * 0.6)
+            for bx, by, w, h in banks:  # thin veils of cloud
+                e = _ellipse(u, v + 0.012 * math.sin(u * 14 + bx * 9), bx, by, w, h)
+                if e < 1:
+                    col = _mix(col, (255, 222, 234), 0.6 * (1 - e))
+            return col
+        depth = (v - 0.68) / 0.32
+        col = _mix((176, 126, 190), (50, 40, 104), depth ** 0.7)
+        ripple = math.sin(v * 190 + math.sin(u * 16 + v * 30) * 2.2)
+        width = 0.11 + 0.14 * depth
+        near = max(0.0, 1 - abs(u - 0.5 + 0.01 * math.sin(v * 90)) / width)
+        if ripple > 0.1 - 0.6 * near:
+            col = _mix(col, (255, 240, 222), 0.85 * near)
+        if ripple > 0.82:
+            col = _mix(col, (214, 180, 226), 0.35)
+        if v < 0.686:
+            col = _mix(col, (255, 226, 230), 0.5)
+        return col
+    return px
+
+
+def bookshelf():
+    """A cozy shelf of pastel books with a plant, a candle and fairy lights."""
+    tones = [(236, 130, 150), (250, 180, 150), (250, 216, 150), (160, 200, 176), (150, 186, 220), (186, 160, 220),
+             (226, 170, 206), (255, 236, 220), (126, 130, 180), (206, 120, 130)]
+    floors = [0.345, 0.625, 0.905]
+    rows = []
+    for r, (a, b) in enumerate(((0.08, 0.64), (0.36, 0.93), (0.08, 0.67))):
+        books, pos, k = [], a, 0
+        while True:
+            h = _hash(r * 17 + k, 5 + r)
+            w = 0.034 + (h % 24) / 1000
+            if pos + w > b:
+                break
+            books.append((pos, pos + w, 0.15 + ((h >> 6) % 60) / 1000, tones[(h >> 3) % len(tones)], (h >> 12) % 4))
+            pos, k = pos + w + 0.002, k + 1
+        rows.append(books)
+    stack = [((160, 200, 176), 0.115), ((250, 190, 160), 0.1)]
+    wood, dark = (206, 150, 126), (126, 80, 96)
+
+    def px(u, v, x, y):
+        col = _mix((240, 206, 206), (222, 180, 196), v)  # wall
+        if 0.035 < u < 0.965 and v > 0.06:
+            col = _mix((150, 98, 110), (112, 70, 96), abs(u - 0.5) * 2)  # back of the shelf
+            for f in floors:
+                if f - 0.28 < v < f:
+                    glow = math.hypot((u - 0.5) * 0.8, v - f + 0.16)
+                    col = _mix(col, (255, 190, 150), 0.5 * max(0.0, 1 - glow / 0.4))
+                    if v < f - 0.25:
+                        col = _mix(col, (70, 40, 70), 0.35)
+        for r, f in enumerate(floors):
+            for x0, x1, h, c, deco in rows[r]:
+                if x0 < u < x1 and f - h < v < f:
+                    t, s = (u - x0) / (x1 - x0), (v - f + h) / h
+                    col = _mix(_shade(c, 0.16), _shade(c, -0.22), abs(t - 0.4) * 1.5)
+                    if deco == 0 and (0.12 < s < 0.16 or 0.82 < s < 0.86):
+                        col = (255, 226, 160)
+                    elif deco == 1 and 0.2 < s < 0.45 and 0.22 < t < 0.78:
+                        col = _shade(c, 0.6)
+                    elif deco == 2 and heart_at(u, v, (x0 + x1) / 2, f - h * 0.75, 0.011):
+                        col = (255, 246, 236)
+                    elif deco == 3 and (0.1 < s < 0.13 or 0.17 < s < 0.2 or 0.86 < s < 0.89):
+                        col = _shade(c, 0.55)
+        for a in (-150, -30, -125, -55, -100, -78):  # potted plant
+            q = math.radians(a)
+            if _leaf(u, v, 0.79 + math.cos(q) * 0.065, 0.25 + math.sin(q) * 0.07, 0.07, a):
+                col = _mix((170, 214, 170), (104, 164, 140), (a + 150) / 130)
+        if 0.245 < v < 0.345 and abs(u - 0.79) < 0.062 - (v - 0.245) * 0.22:
+            col = _mix((255, 214, 196), (226, 150, 140), (u - 0.73) * 8) if v > 0.267 else (240, 180, 166)
+        for k, (c, w) in enumerate(stack):  # stacked books with a cat figurine
+            y1 = 0.625 - k * 0.032
+            if y1 - 0.031 < v < y1 and abs(u - 0.2) < w:
+                col = _mix(_shade(c, 0.2), _shade(c, -0.15), (v - y1 + 0.031) * 32)
+                if u > 0.2 + w - 0.012 and abs(v - y1 + 0.0155) < 0.01:
+                    col = (255, 248, 236)
+        cat = _ellipse(u, v, 0.2, 0.522, 0.058, 0.05) < 1 or _ellipse(u, v, 0.2, 0.462, 0.048, 0.04) < 1 or any(
+            _in_triangle(u, v, (0.2 + s * 0.046, 0.457), (0.2 + s * 0.042, 0.397), (0.2 + s * 0.008, 0.432))
+            for s in (-1, 1))
+        if cat and v < 0.562:
+            col = _mix((255, 250, 244), (230, 206, 214), (v - 0.42) * 6)
+            for s in (-1, 1):
+                d = math.hypot(u - 0.2 - s * 0.02, v - 0.46)
+                if 0.008 < d < 0.012 and v > 0.46:
+                    col = (110, 70, 90)
+                if math.hypot(u - 0.2 - s * 0.032, v - 0.477) < 0.007:
+                    col = (255, 180, 196)
+            if math.hypot(u - 0.2, v - 0.475) < 0.0045:
+                col = (236, 120, 146)
+        d = math.hypot(u - 0.765, v - 0.765)  # candle
+        if d < 0.17:
+            col = _mix(col, (255, 214, 140), 0.55 * (1 - d / 0.17) ** 1.4)
+        if abs(u - 0.765) < 0.034 and 0.8 < v < 0.905:
+            col = _mix((255, 246, 234), (236, 196, 190), (u - 0.73) * 14)
+            if 0.84 < v < 0.875:
+                col = (236, 150, 170)
+        if _ellipse(u, v, 0.765, 0.772, 0.012, 0.024) < 1:
+            col = (255, 250, 220) if _ellipse(u, v, 0.765, 0.778, 0.006, 0.013) < 1 else (255, 206, 110)
+        ring = math.hypot(u - 0.905, v - 0.865)  # mug
+        if 0.016 < ring < 0.026 and u > 0.9:
+            col = (150, 190, 220)
+        if 0.83 < u < 0.905 and 0.825 < v < 0.905:
+            col = _mix((196, 222, 244), (140, 176, 214), (u - 0.83) * 13)
+            if heart_at(u, v, 0.867, 0.866, 0.016):
+                col = (255, 250, 250)
+        for f in floors:  # shelf boards
+            if 0.035 < u < 0.965 and f < v < f + 0.03:
+                col = _mix(_shade(wood, 0.28), _shade(wood, -0.12), (v - f) * 34)
+                if math.sin(u * 40 + math.sin(u * 13 + f * 20) * 3 + v * 200) > 0.85:
+                    col = _shade(col, -0.05)
+        if v > 0.03 and (0.015 < u < 0.06 or 0.94 < u < 0.985 or (0.015 < u < 0.985 and v < 0.07)):
+            col = _mix(_shade(wood, 0.18), dark, 0.18 + 0.12 * u)
+        if v > 0.965:
+            col = _mix(wood, dark, 0.35)
+        return _fairy_lights(u, v, col, top=0.05, sag=0.06, bulbs=10, seed=2)
+    return px
+
+
 PICTURES = {"sunset_sea": sunset_sea, "rings": rings, "planet": planet, "rainbow": retro_rainbow, "smiley": smiley,
             "mountains": mountains, "moon": moon, "hearts": hearts, "blossom": blossom, "kitty": kitty,
             "teacup": teacup, "boba": boba, "bunny": bunny, "cake": cake,
             "macarons": macarons, "donut": donut, "plant": plant, "happy_cloud": happy_cloud,
-            "rainy_window": rainy_window, "northern_lights": aurora, "seaside": seaside, "mushrooms": mushrooms}
+            "rainy_window": rainy_window, "northern_lights": aurora, "seaside": seaside, "mushrooms": mushrooms,
+            "bunny_nap": bunny_nap, "puppy": puppy, "pumpkins": pumpkins, "autumn_tree": autumn_tree, "dino": dino,
+            "wolf": wolf, "fox": fox, "owl": owl, "full_moon": full_moon, "bookshelf": bookshelf}

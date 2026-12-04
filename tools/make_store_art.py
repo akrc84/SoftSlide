@@ -61,8 +61,7 @@ def lived_in(g):
     g.level, g.lvl_shown, g.xp, g.wins, g.streak = 4, 4, 120, 23, 3
     g.frac_shown = g.xp / main.xp_needed(g.level)
     g.owned |= {"strawberry", "matcha", "bubble", "cherry", "lavender", "butterflies"}
-    g.owned_pictures |= {"moon", "kitty"}
-    g.gallery |= {"sunset_sea", "rainbow", "smiley", "moon"}
+    g.gallery |= set(main.PICTURES[:3])  # a few solved pictures
     g.unlocked |= {"first", "stars", "streak5", "daily1", "picture"}
 
 
@@ -91,7 +90,7 @@ def s_board_shot(g):
 def s1(g):
     shot("1_board.png")
     g.menu_n = 4
-    g.play_picture("kitty")
+    g.play_picture(main.PICTURES[0])  # The Great Wave
 
 
 @step(1.5)

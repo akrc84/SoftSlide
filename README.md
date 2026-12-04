@@ -8,7 +8,7 @@ A cozy, pastel sliding tile puzzle for Android and desktop, written in Python wi
 - **Board sizes**: 3×3 to 6×6. Every shuffle is solvable.
 - **Modes**: Chill, Daily Puzzle (same board for everyone each day), Picture (rebuild a dreamy image: retro rainbow, smiley, sunset, rings, planet), Time Rush and Move Limit (1.5× coins).
 - **Hints**: shows the next tile to move (costs 10 coins).
-- **Controls**: tap a tile (moves a whole row/column), swipe, or use arrow keys/WASD on desktop.
+- **Controls**: tap or drag a tile (it moves together with any tiles between it and the gap), or use arrow keys/WASD on desktop.
 - **Stats**: moves, timer, best score per size, coin balance.
 - **Stars**: 1–3 stars per solve based on move count; more stars = more coins.
 - **Win streak**: consecutive solves give up to +50% coins.

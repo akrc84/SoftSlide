@@ -25,3 +25,6 @@ __pycache__/
 # CI build logs (tools/ci_log.py)
 build-logs/
 .ci-libs-key
+
+# Old art and other files kept locally, never committed
+archive/

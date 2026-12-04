@@ -8,6 +8,7 @@ Details live in [RELEASE.md](RELEASE.md) (building and signing) and [LISTING.md]
 Download `softslide-debug-apk` from the latest successful run in GitHub Actions, unzip it and install the
 APK (allow "install unknown apps" for your browser or file manager). None of the Android-only features has
 run on a device yet, so check:
+- [ ] The loading screen has one even plum background (no white flash, no visible edges) and fades into the game
 - [ ] The game starts, the daily treat appears, tiles slide by tap and by swipe
 - [ ] Sounds play; the Sound toggle in Modes turns them off
 - [ ] Vibration on slides and wins; the Haptics toggle turns it off
@@ -15,7 +16,12 @@ run on a device yet, so check:
 - [ ] Gallery → **Your photo**: pick a photo (try one taken in portrait with the camera, it must not be
       sideways), the puzzle shows it, and **Change** picks another
 - [ ] Buy a picture in the Gallery, solve it, and get "added to your gallery" with +30 coins
+- [ ] Picture mode: Preview shows the picture for 3 seconds, and holding the board shows it until you let go
+- [ ] Level up: the win panel shows thumbnails of what's new, and tapping one opens it
+- [ ] Drag a tile toward the gap: only that tile and the ones between it and the gap move
+- [ ] Swipe left/right in the Store and the Gallery: pages turn, and nothing gets bought by accident
 - [ ] Back button: closes menus; on the board, the first press shows "Press back again to exit", the second exits
+- [ ] Modes → **Exit game**: the app goes to the background, and opening it again continues the same board
 - [ ] Leave the app and come back: progress is kept; closing and reopening keeps coins and unlocks
 - [ ] Looks right on your screen size (nothing cut off), and the game feels smooth
 - [ ] The **Plus** pill and Plus screen open (buying only works once installed from a Play testing track)

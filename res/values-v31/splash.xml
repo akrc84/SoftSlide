@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ shows its own start screen (the app icon) before ours; give it the same plum background
+     instead of plain white or black. This replaces python-for-android's KivySupportCutout style on API 31+. -->
+<resources>
+    <style name="KivySupportCutout">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowSplashScreenBackground">#2a1633</item>
+        <item name="android:windowBackground">#2a1633</item>
+    </style>
+</resources>

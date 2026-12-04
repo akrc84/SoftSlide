@@ -29,7 +29,7 @@ There are no ads, no accounts and nothing to grind. Coins, styles and pictures a
 FIVE WAYS TO PLAY
 • Chill – no timer, no pressure, just vibes
 • Daily Puzzle – one 4×4 board, the same for everyone today. Share your stars with friends
-• Picture – piece together dreamy pictures, or turn your own photo into a puzzle
+• Picture – piece together classic paintings and storybook art, or turn your own photo into a puzzle
 • Time Rush – race the clock for bonus coins
 • Move Limit – make every move count
 
@@ -37,8 +37,9 @@ BOARDS FROM 3×3 TO 6×6
 Start small and work up to the big brain 6×6. Stuck? A gentle hint shows the next tile to slide.
 
 A GALLERY TO FILL
-Collect and complete dreamy pictures: a sunset sea, northern lights, a rainy café window, a seaside town,
-cherry blossoms, a sleepy moon, a happy kitty and more.
+Collect and complete beloved vintage art: Hokusai's Great Wave, Beatrix Potter's animals, Ohara Koson's
+birds and flowers, Redouté's roses and storybook scenes by Kate Greenaway, Elsa Beskow and Jessie Willcox
+Smith. Level up to earn a new picture at every level up to 13.
 Each new picture you solve joins your gallery.
 
 MAKE IT YOURS
@@ -49,9 +50,9 @@ LITTLE WINS EVERY DAY
 Stars for smooth solves, streaks, levels, achievements and a daily treat with a kind affirmation.
 
 SOFTSLIDE PLUS (OPTIONAL)
-Love Softslide? One small, one-time purchase supports a tiny indie game and adds cozy extras: the Cozy
-Café picture pack (8 pictures: teacup, bubble tea, bunny, shortcake, macarons, donut, monstera and a happy
-cloud), 4 photo styles for your own photo puzzles (Pastel, Dreamy, Vintage, Soft Mono), two tile styles,
+Love Softslide? One small, one-time purchase supports a tiny indie game and adds cozy extras: 8
+pictures (the Garden Gallery: irises, a moonlit heron, poppies, an azalea, a bouquet, a bunny, a cherry seller
+and a winter gnome), 4 photo styles for your own photo puzzles (Pastel, Dreamy, Vintage, Soft Mono), two tile styles,
 two backgrounds, two win effects and a supporter heart. No subscriptions, and everything else stays free.
 
 Soft sounds and gentle haptics, all of which you can turn off. Your progress stays on your device.
@@ -121,7 +122,7 @@ Needs a payments (merchant) profile on your developer account, and at least one 
 contains the billing library (any release from now on).
 - **Product ID:** `softslide_plus` (must match `PRODUCT_ID` in `billing.py`; it can never be reused)
 - **Name:** Softslide Plus
-- **Description:** Cozy Café picture pack (8 pictures), 4 photo styles, 2 tile styles, 2 backgrounds, 2 win
+- **Description:** 8 pictures (the Garden Gallery), 4 photo styles, 2 tile styles, 2 backgrounds, 2 win
   effects and a supporter heart.
 - **Purchase option:** buy, one-time (non-consumable); **price €2.00** as the default, and let Play convert
   other countries' prices

@@ -185,6 +185,23 @@ GALLERY = {
     EB + "Christmas Gnome": dict(name="Winter Gnome", price=0, plus=True),
     OK + "Heron and Full Moon": dict(name="Moon Heron", price=0, plus=True),
 }
+# Artists for the win-panel credit and the Credits screen: id prefix -> (name, life dates).
+ARTISTS = {
+    KH: ("Katsushika Hokusai", "1760–1849"), BP: ("Beatrix Potter", "1866–1943"),
+    OK: ("Ohara Koson", "1877–1945"), RE: ("Pierre-Joseph Redouté", "1759–1840"),
+    KG: ("Kate Greenaway", "1846–1901"), EB: ("Elsa Beskow", "1874–1953"),
+    JW: ("Jessie Willcox Smith", "1863–1935"), CL: ("Carl Larsson", "1853–1919"),
+}
+ART_SOURCES = "Scans: The Met, Rijksmuseum, Library of Congress, Wikimedia Commons"
+
+
+def art_credit(key):
+    """(artwork title, artist name) for a gallery picture, or None (e.g. the player's photo)."""
+    prefix, _, title = key.partition("_")
+    artist = ARTISTS.get(prefix + "_")
+    return (title, artist[0]) if key in GALLERY and artist else None
+
+
 PICTURE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "pictures")
 # A picture without its PNG is left out of the game (the old generated art is kept outside the repo, in archive/).
 GALLERY = {p: info for p, info in GALLERY.items() if os.path.exists(os.path.join(PICTURE_DIR, p + ".png"))}
@@ -1701,6 +1718,9 @@ class PuzzleGame(Widget):
             return
         share = self.mode == "daily"
         below = 80 if self.level_unlocks else 0  # room for the thumbnails of what a level-up unlocked
+        credit = art_credit(self.picture) if self.mode == "picture" and self.picture else None
+        if credit:  # a line naming the artwork and its artist
+            below += 24
         bottom = cy + (172 if share else 124) + below
         if below:  # keep the taller panel centered on the board
             shift = (bottom - cy - 124) / 2
@@ -1742,8 +1762,10 @@ class PuzzleGame(Widget):
         else:
             msg, col = "Flawless. Tap for another one", hx("#7fe0c0")
         self.label(layer, msg, cx, cy + 98, 16, col, bold=True)
-        if below:
-            self.draw_unlocks(cx, cy + 116)
+        if credit:
+            self.label(layer, f"{credit[0]}  ·  {credit[1]}", cx, cy + 124, 13, hx(UI["text_soft"]))
+        if self.level_unlocks:
+            self.draw_unlocks(cx, cy + 116 + (24 if credit else 0))
 
     def draw_unlocks(self, cx, y):
         """A row of tappable thumbnails: what the level-up unlocked, with "Free!" or its price below."""
@@ -2003,11 +2025,11 @@ class PuzzleGame(Widget):
         self.rrect(cv, 20, 26, 460, 684, 26, hx(UI["shadow"]))
         self.bordered(cv, 20, 20, 460, 678, 26, hx(UI["panel"]), hx(UI["accent"]))
         title = {"store": "STORE", "modes": "GAME MODE", "awards": "ACHIEVEMENTS", "gallery": "GALLERY",
-                 "plus": "SOFTSLIDE PLUS", "photo": "YOUR PHOTO",
+                 "plus": "SOFTSLIDE PLUS", "photo": "YOUR PHOTO", "credits": "ART CREDITS",
                  "award_set": AWARD_SETS.get(getattr(self, "award_view", None), ("SET",))[0].upper()}[self.modal]
         self.label(layer, title, DW / 2, 56, 30, (1, 1, 1, 1), bold=True, title=True)
         {"store": self.draw_store, "modes": self.draw_modes, "awards": self.draw_awards,
-         "gallery": self.draw_gallery, "plus": self.draw_plus, "photo": self.draw_photo,
+         "gallery": self.draw_gallery, "plus": self.draw_plus, "photo": self.draw_photo, "credits": self.draw_credits,
          "award_set": self.draw_award_set}[self.modal]()
         self.make_button(layer, 170, 630, 310, 664, "Close", self.close_modal, hx(UI["lilac"]), hx(UI["lilac_hi"]),
                          size=16, into=self.modal_buttons)
@@ -2183,7 +2205,11 @@ class PuzzleGame(Widget):
             solvable = self.available_pictures
             self.label(layer, f"{len(self.gallery & solvable)} / {len(solvable)} solved", 150, 92, 15,
                        hx("#ffd166"), bold=True)
-        self.coin_amount(layer, self.coins, 340, 92, 18)
+        if COIN_PICTURES and any(GALLERY[p]["price"] for p in COIN_PICTURES):
+            self.coin_amount(layer, self.coins, 340, 92, 18)
+        else:
+            self.make_button(layer, 330, 76, 440, 108, "Credits", lambda: self.switch_modal("credits"),
+                             *self.toggle_colors(False), size=14, into=self.modal_buttons)
         cw, ch = (400 - 30) / 4, 150
         for i, key in enumerate(pages[page]):
             x1, y1 = 40 + (i % 4) * (cw + 10), 112 + (i // 4) * (ch + 10)
@@ -2204,6 +2230,32 @@ class PuzzleGame(Widget):
     def set_gallery_page(self, delta):
         self.gallery_page, self.store_msg = self.gallery_page + delta, ""
         self.redraw_modal()
+
+    def draw_credits(self):
+        """Every artist with their life dates and the titles of their pictures in the game."""
+        layer = self.store
+        self.label(layer, "All pictures are public-domain artworks. Thank you!", DW / 2, 92, 13,
+                   hx(UI["text_soft"]))
+        y = 122
+        for prefix, (name, life) in ARTISTS.items():
+            titles = [p.partition("_")[2] for p in PICTURES if p.startswith(prefix)]
+            if not titles:
+                continue
+            self.label(layer, f"{name}  ({life})", DW / 2, y, 15, (1, 1, 1, 1), bold=True)
+            lines, line = [], ""
+            for t in titles:  # wrap the titles into short lines
+                nxt = f"{line}  ·  {t}" if line else t
+                if len(nxt) > 52 and line:
+                    lines.append(line)
+                    nxt = t
+                line = nxt
+            lines.append(line)
+            for k, text in enumerate(lines):
+                self.label(layer, text, DW / 2, y + 19 + k * 16, 12, hx(UI["text_soft"]))
+            y += 19 + len(lines) * 16 + 12
+        self.label(layer, ART_SOURCES, DW / 2, 612, 11, hx(UI["text_muted"]))
+        self.make_button(layer, 40, 630, 110, 664, "<", lambda: self.switch_modal("gallery"),
+                         *self.toggle_colors(False), size=18, into=self.modal_buttons)
 
     def draw_gallery_card(self, key, x1, y1, cw, ch):
         layer, cv = self.store, self.store.canvas

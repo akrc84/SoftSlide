@@ -23,7 +23,7 @@ WEIGHTS = [("fredoka", "Fredoka-SemiBold.ttf", {"wght": 600, "wdth": 100}),
            ("nunito", "Nunito-Medium.ttf", {"wght": 500}),
            ("nunito", "Nunito-ExtraBold.ttf", {"wght": 800})]
 # Every non-ASCII character the game displays must exist in the fonts.
-NEEDED = "·×é—€’…"
+NEEDED = "·×é—€’…–"
 
 
 def main():
